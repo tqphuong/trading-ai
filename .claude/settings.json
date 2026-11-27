@@ -20,6 +20,8 @@
       "Write(./core/**)",
       "Edit(./council/**)",
       "Write(./council/**)",
+      "Edit(./dashboard/**)",
+      "Write(./dashboard/**)",
       "Edit(./logs/**)",
       "Write(./logs/**)",
       "Edit(./STOP)",

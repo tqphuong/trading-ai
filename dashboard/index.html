@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TCU Zero-Trust Council — MT5 Demo Control Dashboard</title>
+  <style>
+    :root {
+      --bg: #080c14;
+      --bg-card: #101726;
+      --bg-card-2: #151e30;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --green: #10b981;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.16);
+      --cyan: #38bdf8;
+      --cyan-bg: rgba(56, 189, 248, 0.14);
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+      --sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13.5px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    header {
+      position: sticky; top: 0; z-index: 30;
+      background: rgba(8, 12, 20, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 22px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--green); box-shadow: 0 0 12px var(--green);
+    }
+    .brand-dot.off { background: var(--red); box-shadow: 0 0 12px var(--red); }
+    .brand h1 { font-size: 15.5px; font-weight: 700; letter-spacing: 0.2px; }
+    .brand small { color: var(--muted); font-size: 11.5px; display: block; }
+    .status-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 600; border: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+    .pill.green { color: var(--green); background: var(--green-bg); border-color: rgba(16,185,129,0.35); }
+    .pill.amber { color: var(--amber); background: var(--amber-bg); border-color: rgba(245,158,11,0.35); }
+    .pill.red   { color: var(--red);   background: var(--red-bg);   border-color: rgba(239,68,68,0.45); }
+    .pill.cyan  { color: var(--cyan);  background: var(--cyan-bg);  border-color: rgba(56,189,248,0.35); }
+
+    main { max-width: 1460px; margin: 0 auto; padding: 18px 22px 48px; display: flex; flex-direction: column; gap: 16px; }
+
+    .stop-banner {
+      display: none; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      padding: 14px 18px; border-radius: 10px;
+      background: linear-gradient(90deg, rgba(239,68,68,0.22), rgba(127,29,29,0.25));
+      border: 1px solid rgba(239,68,68,0.6);
+    }
+    .stop-banner.active { display: flex; }
+    .stop-banner h2 { font-size: 14px; color: #fecaca; margin-bottom: 3px; }
+    .stop-banner p { font-size: 12px; color: #fca5a5; }
+
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; }
+    .grid-2-eq { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 1120px) { .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid-2, .grid-2-eq { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 640px)  { .grid-4 { grid-template-columns: minmax(0, 1fr); } }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+      min-width: 0;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    .kpi-value { font-size: 24px; font-weight: 700; letter-spacing: -0.4px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+    .meter { width: 100%; height: 7px; border-radius: 999px; background: #1e293b; overflow: hidden; }
+    .meter-fill { height: 100%; border-radius: 999px; background: var(--green); transition: width 0.35s ease; }
+    .meter-fill.amber { background: var(--amber); }
+    .meter-fill.red { background: var(--red); }
+
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      font-family: inherit; font-size: 12.5px; font-weight: 600;
+      padding: 8px 13px; border-radius: 8px; cursor: pointer;
+      border: 1px solid var(--border-strong); background: var(--bg-card-2); color: var(--text);
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+    button:hover { background: #1e293b; border-color: #475569; }
+    button:active { transform: translateY(1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.btn-red { background: rgba(239,68,68,0.18); border-color: rgba(239,68,68,0.55); color: #fecaca; }
+    button.btn-red:hover { background: rgba(239,68,68,0.32); }
+    button.btn-green { background: rgba(16,185,129,0.18); border-color: rgba(16,185,129,0.55); color: #a7f3d0; }
+    button.btn-green:hover { background: rgba(16,185,129,0.3); }
+    button.btn-cyan { background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.5); color: #bae6fd; }
+    button.btn-cyan:hover { background: rgba(56,189,248,0.28); }
+    button.btn-amber { background: rgba(245,158,11,0.16); border-color: rgba(245,158,11,0.5); color: #fde68a; }
+    button.btn-sm { padding: 5px 10px; font-size: 11.5px; white-space: nowrap; }
+
+    .seg-group { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
+    .seg-group button { border: none; border-radius: 0; border-right: 1px solid var(--border-strong); background: transparent; padding: 7px 12px; }
+    .seg-group button:last-child { border-right: none; }
+    .seg-group button.active { background: var(--cyan-bg); color: var(--cyan); }
+    .seg-group button.active-amber { background: var(--amber-bg); color: var(--amber); }
+
+    .agent-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+    @media (max-width: 1120px) { .agent-grid { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 640px) { .agent-grid { grid-template-columns: repeat(2, 1fr); } }
+    .agent-box {
+      background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 9px;
+      padding: 9px 10px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .agent-box .aname { font-size: 11px; font-weight: 700; color: var(--muted); }
+    .agent-box .astat { font-size: 12px; font-weight: 700; }
+    .agent-box .asub { font-size: 11px; color: var(--muted); }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th {
+      text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px;
+      color: var(--muted); padding: 7px 8px; border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td { padding: 8px; border-bottom: 1px solid rgba(30,41,59,0.65); white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    td.wrap { white-space: normal; word-break: break-word; max-width: 340px; }
+    .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+
+    .form-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 900px) { .form-grid { grid-template-columns: repeat(2, 1fr); } }
+    .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .field input {
+      width: 100%; padding: 7px 9px; border-radius: 7px;
+      border: 1px solid var(--border-strong); background: #090e1a; color: var(--text);
+      font-family: var(--mono); font-size: 12.5px;
+    }
+    .field input:focus { outline: none; border-color: var(--cyan); }
+
+    .log-box { max-height: 360px; overflow-y: auto; }
+    .pytest-out {
+      background: #070a12; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1;
+      max-height: 150px; overflow-y: auto; white-space: pre-wrap; display: none;
+    }
+    .toast-wrap { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; gap: 8px; max-width: 400px; }
+    .toast {
+      background: #131c2e; border: 1px solid var(--border-strong); border-left: 4px solid var(--cyan);
+      padding: 11px 14px; border-radius: 8px; font-size: 12.5px; box-shadow: 0 12px 28px rgba(0,0,0,0.45);
+    }
+    .toast.ok { border-left-color: var(--green); }
+    .toast.err { border-left-color: var(--red); }
+
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(2,6,23,0.72); z-index: 70;
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: 12px;
+      padding: 18px 20px; width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .modal h3 { font-size: 15px; }
+    .modal p { font-size: 12.5px; color: var(--muted); }
+    .modal input {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border-strong); background: #090e1a; color: var(--text);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div id="daemonDot" class="brand-dot off"></div>
+      <div>
+        <h1>TCU Zero-Trust Council — Control Dashboard</h1>
+        <small id="subHeader">Đang kết nối localhost...</small>
+      </div>
+    </div>
+    <div class="status-strip">
+      <span id="pillDemo" class="pill cyan">MT5 DEMO</span>
+      <span id="pillAutonomy" class="pill cyan">MỨC —</span>
+      <span id="pillDaemon" class="pill red">DAEMON OFFLINE</span>
+      <span id="pillMarket" class="pill">PHIÊN —</span>
+      <span id="pillTg" class="pill">TELEGRAM —</span>
+      <span id="pillClock" class="pill mono">--:--:--</span>
+      <button class="btn-sm" onclick="fetchState(true)">Làm mới</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- STOP EMERGENCY BANNER -->
+    <div id="stopBanner" class="stop-banner">
+      <div>
+        <h2>KILL SWITCH (STOP) ĐANG KÍCH HOẠT — KHÓA TOÀN BỘ LỆNH MỚI</h2>
+        <p id="stopReasonText">Đang khóa lệnh mới. SL/TP cũ trên máy chủ sàn vẫn giữ nguyên.</p>
+      </div>
+      <button class="btn-green" onclick="confirmClearStop()">Gỡ file STOP</button>
+    </div>
+
+    <!-- TOP 4 KPI CARDS -->
+    <section class="grid-4">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Tài khoản MT5 Demo</span>
+          <span id="accBadge" class="pill green">DEMO</span>
+        </div>
+        <div id="kpiEquity" class="kpi-value mono">$0.00</div>
+        <div class="kpi-sub">
+          <span>Balance: <strong id="kpiBalance" class="mono">$0.00</strong></span>
+          <span>Thả nổi: <strong id="kpiFloat" class="mono">$0.00</strong></span>
+        </div>
+        <div class="kpi-sub">
+          <span id="kpiServer">Server: —</span>
+          <span id="kpiLogin" class="mono">ID: —</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Lãi / Lỗ Trong Ngày</span>
+          <span id="kpiDailyCap" class="pill">Trần -2.0%</span>
+        </div>
+        <div id="kpiDailyPnl" class="kpi-value mono">$0.00</div>
+        <div class="meter"><div id="meterDaily" class="meter-fill" style="width:0%"></div></div>
+        <div class="kpi-sub">
+          <span>Đầu ngày: <strong id="kpiDayStart" class="mono">$0.00</strong></span>
+          <span id="kpiDailyPct" class="mono">0.00%</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Drawdown từ Đỉnh (HWM)</span>
+          <span id="kpiDdTier" class="pill green">Bình thường</span>
+        </div>
+        <div id="kpiDdPct" class="kpi-value mono">0.00%</div>
+        <div class="meter"><div id="meterDd" class="meter-fill" style="width:0%"></div></div>
+        <div class="kpi-sub">
+          <span>Đỉnh HWM: <strong id="kpiHwm" class="mono">$0.00</strong></span>
+          <span>Phanh: 5% · 10% · 15%</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">CRO Heat & Vị thế Mở</span>
+          <span id="kpiPosCount" class="pill cyan">0 / 3 lệnh</span>
+        </div>
+        <div id="kpiHeatPct" class="kpi-value mono">0.00%</div>
+        <div class="meter"><div id="meterHeat" class="meter-fill" style="width:0%"></div></div>
+        <div class="kpi-sub">
+          <span>Portfolio: <strong id="kpiHeatUsd" class="mono">$0.00</strong> / 4%</span>
+          <span>USD Cluster: <strong id="kpiUsdCluster" class="mono">0.00%</strong> / 2%</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- HUMAN CONTROL CENTER -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Bảng Điều Khiển Hệ Thống (Human-Only Controls)</span>
+        <span class="pill">Localhost 127.0.0.1 · Zero-Trust</span>
+      </div>
+
+      <div class="btn-row" style="justify-content: space-between;">
+        <div class="btn-row">
+          <button id="btnStopToggle" class="btn-red" onclick="openStopModal()">BẬT STOP KHẨN CẤP</button>
+          <div class="seg-group" title="Mức tự chủ hệ thống trong config/nguong.json">
+            <button id="lvl1" onclick="setAutonomy(1)">Mức 1 · Shadow</button>
+            <button id="lvl2" onclick="setAutonomy(2)">Mức 2 · HITL Telegram</button>
+            <button id="lvl3" onclick="confirmLevel3()">Mức 3 · Auto Demo</button>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn-green" onclick="controlDaemon('start')">Bật Daemon</button>
+          <button class="btn-cyan" onclick="controlDaemon('restart')">Khởi động lại</button>
+          <button class="btn-amber" onclick="controlDaemon('stop')">Dừng Daemon</button>
+          <button onclick="pingTelegram()">Test Telegram</button>
+          <button onclick="confirmSyncEquity()">Đồng bộ Equity</button>
+          <button onclick="runPytest()">Chạy Test (Pytest)</button>
+        </div>
+      </div>
+
+      <div style="border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px;">
+        <div class="card-head" style="margin-bottom: 8px;">
+          <span class="card-title">Tham số Rủi ro Cơ bản (Khóa trần Hiến pháp: Risk ≤ 1.0%, Lỗ ngày ≤ 2.0%)</span>
+          <button class="btn-sm btn-cyan" onclick="saveRiskConfig()">Lưu vào nguong.json</button>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>Rủi ro / lệnh (% | 0.1–1.0)</label>
+            <input id="inpRisk" type="number" step="0.1" min="0.1" max="1.0" />
+          </div>
+          <div class="field">
+            <label>Trần lỗ ngày (% | 0.5–2.0)</label>
+            <input id="inpDailyLoss" type="number" step="0.1" min="0.5" max="2.0" />
+          </div>
+          <div class="field">
+            <label>Vị thế tối đa (1–5)</label>
+            <input id="inpMaxPos" type="number" step="1" min="1" max="5" />
+          </div>
+          <div class="field">
+            <label>Trần lệnh / ngày (1–10)</label>
+            <input id="inpMaxOrders" type="number" step="1" min="1" max="10" />
+          </div>
+          <div class="field">
+            <label>Hạn duyệt Telegram (phút)</label>
+            <input id="inpTimeout" type="number" step="1" min="2" max="60" />
+          </div>
+        </div>
+      </div>
+
+      <div id="pytestBox" class="pytest-out"></div>
+    </section>
+
+    <!-- 7-AGENT CROSS-AUDIT MATRIX -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Sức Khỏe Hội Đồng 7 Agent Kiểm Toán Chéo</span>
+        <span id="pytestBadge" class="pill">Pytest: Chưa chạy</span>
+      </div>
+      <div id="agentGrid" class="agent-grid"></div>
+    </section>
+
+    <!-- WATCHLIST 9 SYMBOLS + LIVE FLOW LOG -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Bảng Giá Live 9 Mã Exness MT5 Demo (D1)</span>
+          <span id="watchMeta" class="pill">9 mã</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mã (Broker)</th>
+                <th class="num">Bid</th>
+                <th class="num">Ask</th>
+                <th class="num">Spread / Trần</th>
+                <th class="num">Contract</th>
+                <th class="num">Vol EWMA</th>
+                <th>Nến D1 đóng</th>
+                <th>Data</th>
+              </tr>
+            </thead>
+            <tbody id="watchlistBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Nhật Ký Luồng Lệnh (logs/luong.jsonl)</span>
+          <div class="btn-row" style="flex-wrap:nowrap;flex-shrink:0;">
+            <button id="btnFilterAll" class="btn-sm btn-cyan" onclick="setLogFilter('all')">Tất cả</button>
+            <button id="btnFilterAct" class="btn-sm" onclick="setLogFilter('action')">Chỉ tín hiệu</button>
+          </div>
+        </div>
+        <div class="table-wrap log-box">
+          <table>
+            <thead>
+              <tr>
+                <th>Giờ VN</th>
+                <th>ID</th>
+                <th>Trạng thái</th>
+                <th>Chi tiết</th>
+              </tr>
+            </thead>
+            <tbody id="flowBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- OPEN POSITIONS + RECENT DEALS -->
+    <section class="grid-2-eq">
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Vị Thế Đang Mở Trên MT5 Demo</span>
+          <span id="posBadge" class="pill">0 lệnh</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Ticket</th>
+                <th>Mã</th>
+                <th>Chiều</th>
+                <th class="num">Lot</th>
+                <th class="num">Entry / Live</th>
+                <th class="num">SL / TP</th>
+                <th class="num">Rủi ro $</th>
+                <th class="num">PnL $</th>
+              </tr>
+            </thead>
+            <tbody id="posBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Lịch Sử Khớp Lệnh 7 Ngày (MT5 Deals)</span>
+          <span id="dealsBadge" class="pill">0 deal</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Giờ VN</th>
+                <th>Mã</th>
+                <th>Chiều</th>
+                <th class="num">Lot</th>
+                <th class="num">Giá</th>
+                <th class="num">PnL $</th>
+                <th>Comment</th>
+              </tr>
+            </thead>
+            <tbody id="dealsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL -->
+  <div id="modalBg" class="modal-bg">
+    <div class="modal">
+      <h3 id="modalTitle">Xác nhận</h3>
+      <p id="modalDesc"></p>
+      <input id="modalInput" type="text" placeholder="Nhập lý do (tùy chọn)..." style="display:none;" />
+      <div class="btn-row" style="justify-content: flex-end;">
+        <button onclick="closeModal()">Hủy</button>
+        <button id="modalConfirmBtn" class="btn-red">Xác nhận</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastWrap" class="toast-wrap"></div>
+
+  <script>
+    let currentState = null;
+    let configDirty = false;
+    let logFilter = 'all';
+    let modalAction = null;
+
+    ['inpRisk','inpDailyLoss','inpMaxPos','inpMaxOrders','inpTimeout'].forEach(id => {
+      document.getElementById(id).addEventListener('input', () => { configDirty = true; });
+    });
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    function fmtUsd(v) {
+      const n = Number(v || 0);
+      const sign = n < 0 ? '-' : '';
+      return sign + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function showToast(msg, kind = 'info') {
+      const wrap = document.getElementById('toastWrap');
+      const el = document.createElement('div');
+      el.className = 'toast ' + (kind === 'ok' ? 'ok' : kind === 'err' ? 'err' : '');
+      el.textContent = msg;
+      wrap.appendChild(el);
+      setTimeout(() => el.remove(), 4500);
+    }
+
+    async function apiPost(url, body = {}) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        showToast(data.message || (data.ok ? 'Thành công' : 'Thất bại'), data.ok ? 'ok' : 'err');
+        await fetchState(true);
+        return data;
+      } catch (e) {
+        showToast('Lỗi kết nối tới Dashboard server: ' + e.message, 'err');
+        return { ok: false };
+      }
+    }
+
+    function openModal(title, desc, btnLabel, btnClass, showInput, onConfirm) {
+      document.getElementById('modalTitle').textContent = title;
+      document.getElementById('modalDesc').textContent = desc;
+      const btn = document.getElementById('modalConfirmBtn');
+      btn.textContent = btnLabel;
+      btn.className = btnClass;
+      const inp = document.getElementById('modalInput');
+      inp.style.display = showInput ? 'block' : 'none';
+      inp.value = '';
+      modalAction = () => onConfirm(inp.value);
+      document.getElementById('modalBg').classList.add('open');
+    }
+    function closeModal() {
+      document.getElementById('modalBg').classList.remove('open');
+      modalAction = null;
+    }
+    document.getElementById('modalConfirmBtn').addEventListener('click', () => {
+      const fn = modalAction;
+      closeModal();
+      if (fn) fn();
+    });
+
+    function openStopModal() {
+      if (currentState && currentState.stop.active) {
+        confirmClearStop();
+        return;
+      }
+      openModal(
+        'Kích hoạt Kill Switch (STOP)?',
+        'Hệ thống sẽ tạo file STOP ngay lập tức và chặn MỌI lệnh mở mới. Các lệnh đang mở trên MT5 vẫn giữ nguyên SL/TP ở máy chủ sàn.',
+        'BẬT STOP NGAY',
+        'btn-red',
+        true,
+        (reason) => apiPost('/api/stop', { action: 'activate', reason: reason || 'Bật STOP thủ công từ Dashboard' })
+      );
+    }
+
+    function confirmClearStop() {
+      const reasons = (currentState?.stop?.reasons || []).join(' | ') || 'Không có ghi chú';
+      openModal(
+        'Gỡ file STOP và mở lại hệ thống?',
+        'Lý do STOP hiện tại: ' + reasons + '. Hãy chắc chắn đã đối soát xong trước khi gỡ!',
+        'Xác nhận Gỡ STOP',
+        'btn-green',
+        false,
+        () => apiPost('/api/stop', { action: 'clear' })
+      );
+    }
+
+    function setAutonomy(lvl) {
+      apiPost('/api/autonomy', { level: lvl });
+    }
+
+    function confirmLevel3() {
+      openModal(
+        'Chuyển sang Mức 3 (Tự bắn lệnh Demo không cần duyệt)?',
+        'Ở Mức 3, kèo đạt chuẩn sẽ tự bắn thẳng lên MT5 Demo mà không chờ /duyet Telegram (vẫn khóa trần lệnh/ngày & 10 cổng Firewall).',
+        'Bật Mức 3 (Demo)',
+        'btn-amber',
+        false,
+        () => apiPost('/api/autonomy', { level: 3 })
+      );
+    }
+
+    function controlDaemon(action) {
+      apiPost('/api/daemon', { action, mode: 'mt5-demo', interval: 300 });
+    }
+
+    function pingTelegram() {
+      apiPost('/api/telegram/ping', {});
+    }
+
+    function confirmSyncEquity() {
+      openModal(
+        'Đồng bộ Equity đầu ngày & HWM?',
+        'Dùng sau khi bạn vừa nạp/rút tiền ảo Demo trên Exness để đặt lại mốc tính lỗ ngày (-2%) và Drawdown cho chính xác.',
+        'Đồng bộ ngay',
+        'btn-cyan',
+        false,
+        () => apiPost('/api/equity/sync', {})
+      );
+    }
+
+    function runPytest() {
+      apiPost('/api/tests/run', {});
+    }
+
+    function saveRiskConfig() {
+      configDirty = false;
+      apiPost('/api/config', {
+        rui_ro_toi_da_moi_lenh_phan_tram: Number(document.getElementById('inpRisk').value),
+        tran_lo_ngay_phan_tram: Number(document.getElementById('inpDailyLoss').value),
+        so_vi_the_toi_da: Number(document.getElementById('inpMaxPos').value),
+        tran_lenh_moi_ngay: Number(document.getElementById('inpMaxOrders').value),
+        han_duyet_phut: Number(document.getElementById('inpTimeout').value),
+      });
+    }
+
+    function setLogFilter(f) {
+      logFilter = f;
+      document.getElementById('btnFilterAll').className = 'btn-sm' + (f === 'all' ? ' btn-cyan' : '');
+      document.getElementById('btnFilterAct').className = 'btn-sm' + (f === 'action' ? ' btn-cyan' : '');
+      if (currentState) renderFlow(currentState.flow_events || []);
+    }
+
+    function statusPill(st) {
+      if (['DA_KHOP','SHADOW_OK','DUYET'].includes(st)) return `<span class="pill green">${esc(st)}</span>`;
+      if (['CHO_DUYET','NHAN'].includes(st)) return `<span class="pill cyan">${esc(st)}</span>`;
+      if (['CHAN','STOP','KHONG_RO','LOI_NGUON','TU_CHOI'].includes(st)) return `<span class="pill red">${esc(st)}</span>`;
+      return `<span class="pill">${esc(st)}</span>`;
+    }
+
+    function renderFlow(events) {
+      const body = document.getElementById('flowBody');
+      const filtered = logFilter === 'action'
+        ? events.filter(e => !['KHONG_LENH', 'NHAN'].includes(e.status))
+        : events;
+      if (!filtered.length) {
+        body.innerHTML = '<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:18px;">Chưa có sự kiện nào phù hợp bộ lọc.</td></tr>';
+        return;
+      }
+      body.innerHTML = filtered.map(e => `
+        <tr>
+          <td class="mono" style="color:var(--muted)">${esc(e.time_vn)}</td>
+          <td class="mono">${esc(e.id)}</td>
+          <td>${statusPill(e.status)}</td>
+          <td class="wrap">${esc(e.detail)}</td>
+        </tr>
+      `).join('');
+    }
+
+    function renderState(s) {
+      currentState = s;
+      // Header
+      const dot = document.getElementById('daemonDot');
+      dot.className = 'brand-dot' + (s.daemon.running && !s.stop.active ? '' : ' off');
+      document.getElementById('subHeader').textContent =
+        `${s.daemon.mode} · Chu kỳ #${s.daemon.cycle || 0} · Cập nhật gần nhất: ${s.daemon.last_cycle_vn || 'Chưa có'}`;
+
+      const pDemo = document.getElementById('pillDemo');
+      pDemo.textContent = s.account.is_demo ? 'MT5 DEMO VERIFIED' : 'KHÔNG PHẢI DEMO';
+      pDemo.className = 'pill ' + (s.account.is_demo ? 'green' : 'red');
+
+      const lvl = s.risk.autonomy_level;
+      const lvlText = lvl === 1 ? 'MỨC 1 · SHADOW' : lvl === 2 ? 'MỨC 2 · HITL TELEGRAM' : `MỨC ${lvl} · AUTO DEMO`;
+      const pAuto = document.getElementById('pillAutonomy');
+      pAuto.textContent = lvlText;
+      pAuto.className = 'pill ' + (lvl === 3 ? 'amber' : 'cyan');
+
+      const pDaemon = document.getElementById('pillDaemon');
+      pDaemon.textContent = s.daemon.running ? `DAEMON LIVE · PID ${s.daemon.pid}` : 'DAEMON OFFLINE';
+      pDaemon.className = 'pill ' + (s.daemon.running ? 'green' : 'red');
+
+      const pMkt = document.getElementById('pillMarket');
+      pMkt.textContent = s.trad_market_open ? 'PHIÊN T2–T6 MỞ' : 'CUỐI TUẦN (BTC 24/7)';
+      pMkt.className = 'pill ' + (s.trad_market_open ? 'green' : 'amber');
+
+      const pTg = document.getElementById('pillTg');
+      pTg.textContent = s.telegram.configured ? 'TELEGRAM SẴN SÀNG' : 'CHƯA CÀI TELEGRAM';
+      pTg.className = 'pill ' + (s.telegram.configured ? 'green' : 'amber');
+
+      document.getElementById('pillClock').textContent = (s.server_time_vn || '').slice(11, 19) + ' VN';
+
+      // STOP banner & button
+      const banner = document.getElementById('stopBanner');
+      const btnStop = document.getElementById('btnStopToggle');
+      if (s.stop.active) {
+        banner.classList.add('active');
+        document.getElementById('stopReasonText').textContent = (s.stop.reasons || []).join(' | ') || 'Đang kích hoạt file STOP.';
+        btnStop.textContent = 'GỠ FILE STOP';
+        btnStop.className = 'btn-green';
+      } else {
+        banner.classList.remove('active');
+        btnStop.textContent = 'BẬT STOP KHẨN CẤP';
+        btnStop.className = 'btn-red';
+      }
+
+      // KPI 1: Account
+      document.getElementById('kpiEquity').textContent = fmtUsd(s.account.equity);
+      document.getElementById('kpiBalance').textContent = fmtUsd(s.account.balance);
+      const fl = Number(s.account.floating_pnl || 0);
+      const flEl = document.getElementById('kpiFloat');
+      flEl.textContent = (fl >= 0 ? '+' : '') + fmtUsd(fl);
+      flEl.className = 'mono ' + (fl > 0 ? 'pos' : fl < 0 ? 'neg' : '');
+      document.getElementById('kpiServer').textContent = s.account.server || (s.account.error || 'Chưa nối MT5');
+      document.getElementById('kpiLogin').textContent = s.account.login ? `ID: ${s.account.login}` : 'Offline';
+      const accB = document.getElementById('accBadge');
+      accB.textContent = s.account.connected ? 'CONNECTED' : 'OFFLINE';
+      accB.className = 'pill ' + (s.account.connected ? 'green' : 'red');
+
+      // KPI 2: Daily PnL
+      const dp = Number(s.account.daily_pnl_usd || 0);
+      const dpPct = Number(s.account.daily_pnl_pct || 0);
+      const dpEl = document.getElementById('kpiDailyPnl');
+      dpEl.textContent = (dp >= 0 ? '+' : '') + fmtUsd(dp);
+      dpEl.className = 'kpi-value mono ' + (dp > 0 ? 'pos' : dp < 0 ? 'neg' : '');
+      document.getElementById('kpiDayStart').textContent = fmtUsd(s.account.day_start_equity);
+      document.getElementById('kpiDailyPct').textContent = (dpPct >= 0 ? '+' : '') + dpPct.toFixed(2) + '%';
+      document.getElementById('kpiDailyCap').textContent = `Trần -${s.risk.max_daily_loss_pct}%`;
+      const lossRatio = dpPct < 0 ? Math.min(100, (Math.abs(dpPct) / Math.max(0.1, s.risk.max_daily_loss_pct)) * 100) : 0;
+      const mDaily = document.getElementById('meterDaily');
+      mDaily.style.width = lossRatio.toFixed(1) + '%';
+      mDaily.className = 'meter-fill ' + (lossRatio >= 80 ? 'red' : lossRatio >= 50 ? 'amber' : '');
+
+      // KPI 3: Drawdown
+      const dd = Number(s.account.drawdown_pct || 0);
+      document.getElementById('kpiDdPct').textContent = dd.toFixed(2) + '%';
+      document.getElementById('kpiHwm').textContent = fmtUsd(s.account.hwm);
+      const mDd = document.getElementById('meterDd');
+      mDd.style.width = Math.min(100, (dd / 15.0) * 100).toFixed(1) + '%';
+      mDd.className = 'meter-fill ' + (dd >= 10 ? 'red' : dd >= 5 ? 'amber' : '');
+      const ddTier = document.getElementById('kpiDdTier');
+      if (dd >= 15) { ddTier.textContent = 'HALT 15%'; ddTier.className = 'pill red'; }
+      else if (dd >= 10) { ddTier.textContent = 'Phanh 0.25×'; ddTier.className = 'pill red'; }
+      else if (dd >= 5) { ddTier.textContent = 'Phanh 0.50×'; ddTier.className = 'pill amber'; }
+      else { ddTier.textContent = 'Bình thường 1×'; ddTier.className = 'pill green'; }
+
+      // KPI 4: CRO Heat
+      const heatPct = Number(s.risk.portfolio_heat_pct || 0);
+      const maxHeat = Number(s.risk.max_portfolio_heat_pct || 4);
+      document.getElementById('kpiHeatPct').textContent = heatPct.toFixed(2) + '%';
+      document.getElementById('kpiHeatUsd').textContent = fmtUsd(s.risk.portfolio_heat_usd);
+      document.getElementById('kpiUsdCluster').textContent = Number((s.risk.cluster_heats_pct || {}).USD_EXPOSURE || 0).toFixed(2) + '%';
+      document.getElementById('kpiPosCount').textContent = `${s.risk.open_council_positions} / ${s.risk.max_positions} lệnh`;
+      const mHeat = document.getElementById('meterHeat');
+      mHeat.style.width = Math.min(100, (heatPct / Math.max(0.1, maxHeat)) * 100).toFixed(1) + '%';
+      mHeat.className = 'meter-fill ' + (heatPct >= maxHeat * 0.85 ? 'red' : heatPct >= maxHeat * 0.5 ? 'amber' : '');
+
+      // Autonomy active toggle
+      document.getElementById('lvl1').className = lvl === 1 ? 'active' : '';
+      document.getElementById('lvl2').className = lvl === 2 ? 'active' : '';
+      document.getElementById('lvl3').className = lvl === 3 ? 'active-amber' : '';
+
+      // Config inputs (chỉ cập nhật khi người dùng chưa sửa tay)
+      if (!configDirty) {
+        document.getElementById('inpRisk').value = s.risk.max_risk_per_trade_pct;
+        document.getElementById('inpDailyLoss').value = s.risk.max_daily_loss_pct;
+        document.getElementById('inpMaxPos').value = s.risk.max_positions;
+        document.getElementById('inpMaxOrders').value = s.risk.max_orders_per_day;
+        document.getElementById('inpTimeout').value = s.risk.approval_timeout_min;
+      }
+
+      // Pytest box
+      const pt = s.pytest || {};
+      const ptB = document.getElementById('pytestBadge');
+      ptB.textContent = pt.running ? 'Pytest: Đang chạy...' : `Pytest: ${pt.summary || 'Chưa chạy'}`;
+      ptB.className = 'pill ' + (pt.running ? 'amber' : pt.passed === true ? 'green' : pt.passed === false ? 'red' : '');
+      const ptBox = document.getElementById('pytestBox');
+      if (pt.output) {
+        ptBox.style.display = 'block';
+        ptBox.textContent = `[${pt.last_run_vn || ''}] ${pt.summary}\n${pt.output}`;
+      }
+
+      // 7-Agent Matrix
+      const ag = s.agents;
+      const cards = [
+        { n: 'Agent 1 · Sentinel', st: ag.agent1_data_safe ? 'AN TOÀN' : 'CẢNH BÁO', c: ag.agent1_data_safe ? 'pos' : 'neg', sub: `${ag.agent2_symbols_count} nguồn nến D1` },
+        { n: 'Agent 2 · Quant', st: `${ag.agent2_symbols_count} MÃ D1`, c: 'pos', sub: '4 bộ quét thực chứng' },
+        { n: 'Agent 3 · Auditor', st: ag.agent3_verdict || 'N/A', c: ag.agent3_verdict === 'TRUST' ? 'pos' : '', sub: `${(ag.agent3_gates || []).length} cổng hủy diệt` },
+        { n: 'Agent 4 · Reconciler', st: ag.agent4_reconcile_ok ? 'KHỚP 100%' : 'LỆCH / CHỜ', c: ag.agent4_reconcile_ok ? 'pos' : 'neg', sub: 'Đối soát 3 nguồn MT5' },
+        { n: 'Agent 5 · CRO Risk', st: `HEAT ${heatPct.toFixed(1)}%`, c: heatPct <= maxHeat ? 'pos' : 'neg', sub: `5 tầng · Đòn bẩy ≤3×` },
+        { n: 'Agent 6 · Watchdog', st: ag.agent6_drift_status || 'N/A', c: ag.agent6_drift_status === 'GIU_MUC_HIEN_TAI' ? 'pos' : 'neg', sub: `Secret leaks: ${ag.agent6_secret_leaks}` },
+        { n: 'Agent 7 · Chaos', st: pt.passed === true ? 'PASS 100%' : 'SẴN SÀNG', c: pt.passed === true ? 'pos' : '', sub: '9 Chaos + 10 Audit tests' },
+      ];
+      document.getElementById('agentGrid').innerHTML = cards.map(c => `
+        <div class="agent-box">
+          <div class="aname">${esc(c.n)}</div>
+          <div class="astat ${c.c}">${esc(c.st)}</div>
+          <div class="asub">${esc(c.sub)}</div>
+        </div>
+      `).join('');
+
+      // Watchlist 9 symbols
+      document.getElementById('watchMeta').textContent = `${(s.watchlist || []).length} mã live`;
+      document.getElementById('watchlistBody').innerHTML = (s.watchlist || []).map(w => {
+        const sprClass = w.spread_ok === true ? 'green' : w.spread_ok === false ? 'red' : '';
+        const dataPill = w.data_safe === true ? '<span class="pill green">OK</span>' : w.data_safe === false ? '<span class="pill red">LỖI</span>' : '<span class="pill">—</span>';
+        return `
+          <tr>
+            <td><strong>${esc(w.canonical)}</strong> <span style="color:var(--muted)">(${esc(w.broker)})</span></td>
+            <td class="num">${w.bid ?? '—'}</td>
+            <td class="num">${w.ask ?? '—'}</td>
+            <td class="num"><span class="pill ${sprClass}">${w.spread ?? '—'} / ${w.max_spread}</span></td>
+            <td class="num">${w.contract_size != null ? Number(w.contract_size).toLocaleString('en-US') : '—'}</td>
+            <td class="num">${w.ewma_vol_pct != null ? w.ewma_vol_pct.toFixed(1) + '%' : '—'}</td>
+            <td class="mono">${esc(w.last_bar || '—')}</td>
+            <td>${dataPill}</td>
+          </tr>
+        `;
+      }).join('');
+
+      // Flow log
+      renderFlow(s.flow_events || []);
+
+      // Open Positions
+      const pos = s.positions || [];
+      document.getElementById('posBadge').textContent = `${pos.length} lệnh`;
+      const posBody = document.getElementById('posBody');
+      if (!pos.length) {
+        posBody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">Hiện không có vị thế nào đang mở trên MT5 Demo.</td></tr>';
+      } else {
+        posBody.innerHTML = pos.map(p => `
+          <tr>
+            <td class="mono">${p.ticket}</td>
+            <td><strong>${esc(p.symbol)}</strong>${p.is_council ? '' : ' <span class="pill amber">Tay</span>'}</td>
+            <td><span class="pill ${p.side === 'MUA' ? 'green' : 'red'}">${esc(p.side)}</span></td>
+            <td class="num">${p.volume}</td>
+            <td class="num">${p.price_open} / ${p.price_current}</td>
+            <td class="num">${p.sl} / ${p.tp}</td>
+            <td class="num">${fmtUsd(p.risk_usd)}</td>
+            <td class="num ${p.profit >= 0 ? 'pos' : 'neg'}">${(p.profit >= 0 ? '+' : '') + fmtUsd(p.profit)}</td>
+          </tr>
+        `).join('');
+      }
+
+      // Deals 7d
+      const deals = s.deals_7d || [];
+      document.getElementById('dealsBadge').textContent = `${deals.length} deal`;
+      const dealsBody = document.getElementById('dealsBody');
+      if (!deals.length) {
+        dealsBody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center;padding:18px;">Chưa có lịch sử khớp lệnh giao dịch trong 7 ngày qua.</td></tr>';
+      } else {
+        dealsBody.innerHTML = deals.map(d => `
+          <tr>
+            <td class="mono" style="color:var(--muted)">${esc(d.time_vn)}</td>
+            <td><strong>${esc(d.symbol)}</strong></td>
+            <td><span class="pill ${d.side === 'MUA' ? 'green' : 'red'}">${esc(d.side)}</span></td>
+            <td class="num">${d.volume}</td>
+            <td class="num">${d.price}</td>
+            <td class="num ${d.profit >= 0 ? 'pos' : 'neg'}">${(d.profit >= 0 ? '+' : '') + fmtUsd(d.profit)}</td>
+            <td class="mono">${esc(d.comment)}</td>
+          </tr>
+        `).join('');
+      }
+    }
+
+    async function fetchState(manual = false) {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        const data = await res.json();
+        renderState(data);
+        if (manual) showToast('Đã cập nhật dữ liệu live mới nhất.', 'ok');
+      } catch (e) {
+        document.getElementById('pillDaemon').textContent = 'MẤT KẾT NỐI DASHBOARD';
+        document.getElementById('pillDaemon').className = 'pill red';
+      }
+    }
+
+    fetchState(false);
+    setInterval(() => fetchState(false), 5000);
+  </script>
+</body>
+</html>

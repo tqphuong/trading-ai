@@ -241,7 +241,7 @@ def test_audit_pass2_reruns_cro_after_telegram_wait(tmp_path):
     assert (tmp_path / "STOP").exists()
 
 
-def test_audit_price_normalization_filling_mode_and_tp_stops_level():
+def test_audit_price_normalization_filling_mode_and_tp_stops_level(tmp_path):
     mt5 = execution_mt5.PaperMT5Adapter()
     eur_info = mt5.symbol_info("EURUSD")
     assert execution_mt5.normalize_price(1.08123456, eur_info) == 1.08123
@@ -259,7 +259,9 @@ def test_audit_price_normalization_filling_mode_and_tp_stops_level():
     ng["khung_tranh_tin_ict"] = []
     now = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
     bad_tp_prop = _prop(now, tp=2650.35)  # live ask=2650.30, khoảng cách TP chỉ 0.05 < 0.10
-    g = pre_trade_gates.run_ten_pre_trade_gates(bad_tp_prop, mt5, ng, orders_sent_today=0, now_utc=now)
+    g = pre_trade_gates.run_ten_pre_trade_gates(
+        bad_tp_prop, mt5, ng, orders_sent_today=0, equity_day_file=tmp_path / "eq_day.json", now_utc=now
+    )
     assert not g.passed
     assert any("TP gần hơn" in r for r in g.reasons)
 

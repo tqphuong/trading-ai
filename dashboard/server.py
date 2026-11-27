@@ -1,0 +1,712 @@
+"""TCU Zero-Trust Council — Localhost View & Control Dashboard Server (127.0.0.1:8765).
+
+Bảo mật Zero-Trust:
+- Chỉ lắng nghe trên 127.0.0.1 (không mở ra mạng ngoài).
+- Kiểm tra Host/Origin chặt trên mọi lệnh POST để chống CSRF.
+- KHÔNG BAO GIỜ gọi order_send trực tiếp (mọi lệnh vẫn đi qua 7 Agent + 10 Cổng Firewall).
+- KHÔNG BAO GIỜ đọc hoặc trả bí mật từ `.env`; mọi log đi qua `redact_secrets()`.
+- Mọi thay đổi cấu hình đều khóa trần Hiến pháp (risk <= 1.0%, lỗ ngày <= 2.0%, ghi nguyên tử).
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.pre_trade_gates import ICT, append_stop_reason, atomic_write_text, strict_json_loads
+from core.telegram_gate import TelegramApprovalGate, redact_secrets
+from council.pipeline import is_traditional_market_open_utc
+
+_MT5_LOCK = threading.Lock()
+_MT5_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_PYTEST_STATE: dict[str, Any] = {"running": False, "last_run_vn": None, "passed": None, "summary": "Chưa chạy từ dashboard", "output": ""}
+_PYTEST_LOCK = threading.Lock()
+
+
+def _is_pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return bool(ok and code.value == STILL_ACTIVE)
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _read_json_safe(path: Path, default: Any = None) -> Any:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return default
+
+
+def _read_daemon_pid(root: Path) -> int | None:
+    lock_p = root / "state" / "daemon.lock"
+    if lock_p.exists():
+        try:
+            txt = lock_p.read_text(encoding="utf-8", errors="ignore")
+            for tok in txt.split():
+                if tok.startswith("pid="):
+                    pid = int(tok.split("=", 1)[1])
+                    if _is_pid_alive(pid):
+                        return pid
+        except Exception:
+            pass
+    hb = _read_json_safe(root / "state" / "daemon_heartbeat.json", {})
+    if isinstance(hb, dict) and hb.get("pid"):
+        pid = int(hb["pid"])
+        if _is_pid_alive(pid):
+            return pid
+    return None
+
+
+def _read_live_mt5_snapshot(root: Path, nguong: dict[str, Any], force: bool = False) -> dict[str, Any]:
+    """Đọc snapshot chỉ-đọc từ Exness MT5 Demo thật (cache 2s, có khóa luồng an toàn)."""
+    now = time.time()
+    with _MT5_LOCK:
+        if not force and _MT5_CACHE["data"] is not None and (now - _MT5_CACHE["ts"]) < 2.0:
+            return _MT5_CACHE["data"]
+
+        snap: dict[str, Any] = {
+            "connected": False,
+            "error": None,
+            "account": None,
+            "terminal": None,
+            "symbols": {},
+            "positions": [],
+            "deals_7d": [],
+        }
+        try:
+            import MetaTrader5 as mt5
+
+            path = os.environ.get("TL_MT5_PATH", "").strip('"')
+            ok = mt5.initialize(path) if path else mt5.initialize()
+            if not ok:
+                snap["error"] = f"MT5 chưa mở hoặc lỗi kết nối: {mt5.last_error()}"
+            else:
+                try:
+                    acc = mt5.account_info()
+                    term = mt5.terminal_info()
+                    snap["connected"] = bool(term and term.connected)
+                    if acc:
+                        snap["account"] = {
+                            "login": int(acc.login),
+                            "server": str(acc.server),
+                            "is_demo": bool(acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO),
+                            "balance": round(float(acc.balance), 2),
+                            "equity": round(float(acc.equity), 2),
+                            "profit": round(float(acc.profit), 2),
+                            "margin": round(float(acc.margin), 2),
+                            "margin_free": round(float(acc.margin_free), 2),
+                            "currency": str(acc.currency),
+                            "leverage": int(acc.leverage),
+                        }
+                    if term:
+                        snap["terminal"] = {
+                            "path": str(term.path),
+                            "connected": bool(term.connected),
+                            "trade_allowed": bool(term.trade_allowed),
+                            "tradeapi_disabled": bool(getattr(term, "tradeapi_disabled", False)),
+                        }
+
+                    broker_map: dict[str, str] = nguong.get("ten_ma_broker", {})
+                    broker_to_can = {b: c for c, b in broker_map.items()}
+                    for sym, b_sym in broker_map.items():
+                        mt5.symbol_select(b_sym, True)
+                        info = mt5.symbol_info(b_sym)
+                        tick = mt5.symbol_info_tick(b_sym)
+                        if info and tick:
+                            spr = round(float(tick.ask) - float(tick.bid), int(info.digits))
+                            snap["symbols"][sym] = {
+                                "canonical": sym,
+                                "broker": b_sym,
+                                "bid": round(float(tick.bid), int(info.digits)),
+                                "ask": round(float(tick.ask), int(info.digits)),
+                                "spread": spr,
+                                "max_spread": float(nguong.get("tran_spread_gia", {}).get(sym, 0.0)),
+                                "digits": int(info.digits),
+                                "contract_size": float(info.trade_contract_size),
+                                "trade_mode": int(info.trade_mode),
+                                "tick_time_utc": datetime.fromtimestamp(int(tick.time), tz=timezone.utc).isoformat(timespec="seconds"),
+                            }
+
+                    magic = int(nguong.get("magic", 0))
+                    raw_pos = mt5.positions_get() or []
+                    for p in raw_pos:
+                        s_info = mt5.symbol_info(p.symbol)
+                        cs = float(getattr(s_info, "trade_contract_size", 0.0) or 0.0) if s_info else 0.0
+                        t_sz = float(getattr(s_info, "trade_tick_size", 0.0) or getattr(s_info, "point", 0.0) or 0.0) if s_info else 0.0
+                        t_vl = float(getattr(s_info, "trade_tick_value_loss", 0.0) or 0.0) if s_info else 0.0
+                        risk_usd = 0.0
+                        if float(p.sl) > 0:
+                            if t_sz > 0 and t_vl > 0:
+                                risk_usd = (abs(float(p.price_open) - float(p.sl)) / t_sz) * t_vl * float(p.volume)
+                            elif cs > 0:
+                                risk_usd = abs(float(p.price_open) - float(p.sl)) * float(p.volume) * cs
+                        snap["positions"].append({
+                            "ticket": int(p.ticket),
+                            "symbol": str(p.symbol),
+                            "canonical": broker_to_can.get(str(p.symbol), str(p.symbol)),
+                            "side": "MUA" if int(p.type) == 0 else "BAN",
+                            "volume": float(p.volume),
+                            "price_open": float(p.price_open),
+                            "price_current": float(p.price_current),
+                            "sl": float(p.sl),
+                            "tp": float(p.tp),
+                            "profit": round(float(p.profit), 2),
+                            "swap": round(float(getattr(p, "swap", 0.0)), 2),
+                            "risk_usd": round(risk_usd, 2),
+                            "magic": int(p.magic),
+                            "is_council": int(p.magic) == magic,
+                            "comment": redact_secrets(str(p.comment)),
+                            "time_vn": datetime.fromtimestamp(int(p.time), tz=timezone.utc).astimezone(ICT).strftime("%Y-%m-%d %H:%M"),
+                        })
+
+                    now_ts = int(time.time())
+                    raw_deals = mt5.history_deals_get(now_ts - 7 * 86400, now_ts + 86400) or []
+                    for d in sorted(raw_deals, key=lambda x: int(x.time), reverse=True)[:20]:
+                        if int(getattr(d, "type", -1)) not in (0, 1):  # chỉ lấy BUY/SELL deals (bỏ balance deposit)
+                            continue
+                        snap["deals_7d"].append({
+                            "ticket": int(d.ticket),
+                            "symbol": str(d.symbol),
+                            "side": "MUA" if int(d.type) == 0 else "BAN",
+                            "volume": float(d.volume),
+                            "price": float(d.price),
+                            "profit": round(float(d.profit), 2),
+                            "commission": round(float(getattr(d, "commission", 0.0)), 2),
+                            "swap": round(float(getattr(d, "swap", 0.0)), 2),
+                            "magic": int(d.magic),
+                            "comment": redact_secrets(str(d.comment)),
+                            "time_vn": datetime.fromtimestamp(int(d.time), tz=timezone.utc).astimezone(ICT).strftime("%Y-%m-%d %H:%M"),
+                        })
+                finally:
+                    mt5.shutdown()
+        except Exception as exc:
+            snap["error"] = redact_secrets(f"{type(exc).__name__}: {exc}")
+
+        _MT5_CACHE["ts"] = now
+        _MT5_CACHE["data"] = snap
+        return snap
+
+
+def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, Any]:
+    """Tổng hợp toàn bộ trạng thái 7 Agent, MT5 Demo, Rủi ro CRO và Log (chỉ-đọc, không lộ bí mật)."""
+    load_dotenv(root / ".env")
+    now_utc = datetime.now(timezone.utc)
+    now_vn = now_utc.astimezone(ICT)
+
+    nguong = _read_json_safe(root / "config" / "nguong.json", {}) or {}
+    risk_policy = _read_json_safe(root / "config" / "risk_policy.json", {}) or {}
+    heartbeat = _read_json_safe(root / "state" / "daemon_heartbeat.json", {}) or {}
+    council_status = _read_json_safe(root / "reports" / "council_status.json", {}) or {}
+    market_brief = _read_json_safe(root / "state" / "market_brief.json", {}) or {}
+    last_bars = _read_json_safe(root / "state" / "last_processed_bar.json", {}) or {}
+    agent3_audit = _read_json_safe(root / "reports" / "agent3_startup_audit.json", {}) or {}
+    hwm_data = _read_json_safe(root / "state" / "high_water_mark.json", {}) or {}
+    day_eq_data = _read_json_safe(root / "logs" / "equity_dau_ngay.json", {}) or {}
+
+    stop_file = root / "STOP"
+    stop_active = stop_file.exists()
+    stop_reasons = (
+        [redact_secrets(line) for line in stop_file.read_text(encoding="utf-8", errors="ignore").splitlines() if line.strip()]
+        if stop_active
+        else []
+    )
+
+    daemon_pid = _read_daemon_pid(root)
+    mt5_snap = _read_live_mt5_snapshot(root, nguong) if read_live_mt5 else {
+        "connected": False, "error": "MT5 live polling disabled", "account": None, "terminal": None, "symbols": {}, "positions": [], "deals_7d": []
+    }
+
+    # Tính các chỉ số rủi ro CRO realtime (Daily PnL, Drawdown, Portfolio Heat, Cluster Heat)
+    acc = mt5_snap.get("account") or council_status.get("account") or {}
+    equity = float(acc.get("equity", 0.0) or 0.0)
+    balance = float(acc.get("balance", 0.0) or 0.0)
+    hwm = float(hwm_data.get("hwm", equity) or equity)
+    day_start_eq = float(day_eq_data.get("equity", equity) or equity)
+
+    daily_pnl_usd = round(equity - day_start_eq, 2) if day_start_eq > 0 else 0.0
+    daily_pnl_pct = round(((equity - day_start_eq) / day_start_eq) * 100.0, 2) if day_start_eq > 0 else 0.0
+    dd_pct = round(max(0.0, (hwm - equity) / hwm) * 100.0, 2) if hwm > 0 else 0.0
+
+    council_positions = [p for p in mt5_snap.get("positions", []) if p.get("is_council")]
+    port_heat_usd = round(sum(float(p.get("risk_usd", 0.0)) for p in council_positions), 2)
+    port_heat_pct = round((port_heat_usd / equity) * 100.0, 2) if equity > 0 else 0.0
+
+    cluster_heats: dict[str, float] = {}
+    for cname, members in risk_policy.get("factor_clusters", {}).items():
+        c_usd = sum(float(p.get("risk_usd", 0.0)) for p in council_positions if p.get("canonical") in members)
+        cluster_heats[cname] = round((c_usd / equity) * 100.0, 2) if equity > 0 else 0.0
+
+    # Đọc 40 dòng log gần nhất từ logs/luong.jsonl
+    flow_events: list[dict[str, Any]] = []
+    flow_path = root / "logs" / "luong.jsonl"
+    if flow_path.exists():
+        lines = [ln for ln in flow_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        for ln in reversed(lines[-40:]):
+            try:
+                rec = json.loads(ln)
+                dt_vn = ""
+                if rec.get("luc_utc"):
+                    dt_vn = datetime.fromisoformat(str(rec["luc_utc"]).replace("Z", "+00:00")).astimezone(ICT).strftime("%m-%d %H:%M:%S")
+                flow_events.append({
+                    "time_vn": dt_vn,
+                    "id": str(rec.get("id", "")),
+                    "status": str(rec.get("trang_thai", "")),
+                    "detail": redact_secrets(str(rec.get("chi_tiet", ""))),
+                })
+            except Exception:
+                continue
+
+    # Tổng hợp bảng 9 mã (kết hợp live tick MT5 + Agent 1 brief + last closed bar)
+    watchlist: list[dict[str, Any]] = []
+    for sym, b_sym in nguong.get("ten_ma_broker", {}).items():
+        live_s = mt5_snap.get("symbols", {}).get(sym, {})
+        brief_s = market_brief.get("symbols", {}).get(sym, {})
+        spr = live_s.get("spread")
+        max_spr = float(nguong.get("tran_spread_gia", {}).get(sym, 0.0))
+        watchlist.append({
+            "canonical": sym,
+            "broker": b_sym,
+            "bid": live_s.get("bid"),
+            "ask": live_s.get("ask"),
+            "spread": spr,
+            "max_spread": max_spr,
+            "spread_ok": (spr is not None and spr <= max_spr) if spr is not None else None,
+            "contract_size": live_s.get("contract_size", nguong.get("contract_size_fallback", {}).get(sym)),
+            "ewma_vol_pct": round(float(brief_s.get("ewma_vol_annual", 0.0)) * 100.0, 1) if brief_s.get("ewma_vol_annual") is not None else None,
+            "data_safe": brief_s.get("safe"),
+            "last_bar": str(last_bars.get(sym, brief_s.get("last_bar_utc", "")))[:10],
+            "stale_hours": brief_s.get("stale_hours"),
+        })
+
+    tok = os.environ.get("TL_BOT_TOKEN", "").strip()
+    cid = os.environ.get("TL_CHAT_ID", "").strip()
+    tg_configured = bool(tok and cid and "YOUR_" not in tok and "YOUR_" not in cid)
+
+    brief_md_path = root / "reports" / "council_brief.md"
+    brief_md = redact_secrets(brief_md_path.read_text(encoding="utf-8", errors="ignore")) if brief_md_path.exists() else ""
+
+    return {
+        "server_time_vn": now_vn.strftime("%Y-%m-%d %H:%M:%S +07:00"),
+        "trad_market_open": is_traditional_market_open_utc(now_utc),
+        "daemon": {
+            "running": daemon_pid is not None,
+            "pid": daemon_pid,
+            "mode": heartbeat.get("mode", "UNKNOWN"),
+            "cycle": heartbeat.get("cycle", 0),
+            "last_cycle_vn": heartbeat.get("last_cycle_vn"),
+            "interval_sec": heartbeat.get("interval_sec", 300),
+            "last_error": redact_secrets(str(heartbeat.get("last_error"))) if heartbeat.get("last_error") else None,
+        },
+        "stop": {
+            "active": stop_active,
+            "reasons": stop_reasons[-10:],
+        },
+        "telegram": {
+            "configured": tg_configured,
+        },
+        "account": {
+            "connected": mt5_snap.get("connected", False),
+            "error": mt5_snap.get("error"),
+            "login": acc.get("login"),
+            "server": acc.get("server"),
+            "is_demo": acc.get("is_demo", acc.get("demo", False)),
+            "balance": balance,
+            "equity": equity,
+            "floating_pnl": acc.get("profit", round(equity - balance, 2)),
+            "currency": acc.get("currency", "USD"),
+            "leverage": acc.get("leverage"),
+            "hwm": round(hwm, 2),
+            "day_start_equity": round(day_start_eq, 2),
+            "day_start_date": day_eq_data.get("ngay"),
+            "daily_pnl_usd": daily_pnl_usd,
+            "daily_pnl_pct": daily_pnl_pct,
+            "drawdown_pct": dd_pct,
+            "terminal": mt5_snap.get("terminal"),
+        },
+        "risk": {
+            "autonomy_level": int(nguong.get("muc", 1)),
+            "max_risk_per_trade_pct": float(nguong.get("rui_ro_toi_da_moi_lenh_phan_tram", 1.0)),
+            "max_daily_loss_pct": float(nguong.get("tran_lo_ngay_phan_tram", 2.0)),
+            "max_positions": int(nguong.get("so_vi_the_toi_da", 3)),
+            "open_council_positions": len(council_positions),
+            "max_orders_per_day": int(nguong.get("tran_lenh_moi_ngay", 3)),
+            "approval_timeout_min": int(nguong.get("han_duyet_phut", 10)),
+            "portfolio_heat_usd": port_heat_usd,
+            "portfolio_heat_pct": port_heat_pct,
+            "max_portfolio_heat_pct": round(float(risk_policy.get("portfolio_limits", {}).get("max_portfolio_heat_pct", 0.04)) * 100.0, 2),
+            "max_cluster_heat_pct": round(float(risk_policy.get("portfolio_limits", {}).get("max_cluster_heat_pct", 0.02)) * 100.0, 2),
+            "cluster_heats_pct": cluster_heats,
+        },
+        "agents": {
+            "agent1_data_safe": market_brief.get("all_safe", council_status.get("agent1_data_safe")),
+            "agent2_symbols_count": len(nguong.get("ten_ma_broker", {})),
+            "agent3_verdict": agent3_audit.get("verdict", "N/A"),
+            "agent3_strategy": agent3_audit.get("strategy_name", ""),
+            "agent3_gates": agent3_audit.get("gates", []),
+            "agent4_reconcile_ok": council_status.get("agent4_reconcile_ok"),
+            "agent6_drift_status": council_status.get("agent6_drift_status", "N/A"),
+            "agent6_out_of_band": council_status.get("agent6_out_of_band", []),
+            "agent6_secret_leaks": council_status.get("agent6_secret_leaks", 0),
+        },
+        "watchlist": watchlist,
+        "positions": mt5_snap.get("positions", []),
+        "deals_7d": mt5_snap.get("deals_7d", []),
+        "flow_events": flow_events,
+        "brief_md": brief_md,
+        "pytest": dict(_PYTEST_STATE),
+    }
+
+
+def start_daemon_process(root: Path, mode: str = "mt5-demo", interval: int = 300) -> dict[str, Any]:
+    existing_pid = _read_daemon_pid(root)
+    if existing_pid is not None:
+        return {"ok": True, "message": f"Daemon đã đang chạy (PID {existing_pid})", "pid": existing_pid}
+
+    py_exe = root / ".venv" / "Scripts" / "python.exe"
+    if not py_exe.exists():
+        py_exe = Path(sys.executable)
+
+    log_out = root / "logs" / "daemon_console.log"
+    log_out.parent.mkdir(parents=True, exist_ok=True)
+    fh = log_out.open("a", encoding="utf-8")
+
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+
+    proc = subprocess.Popen(
+        [str(py_exe), "-m", "council.run_daemon", "--mode", mode, "--interval", str(max(30, int(interval)))],
+        cwd=str(root),
+        stdout=fh,
+        stderr=subprocess.STDOUT,
+        creationflags=creationflags,
+        close_fds=True,
+    )
+    time.sleep(0.6)
+    return {"ok": True, "message": f"Đã khởi động Daemon ({mode}, chu kỳ {interval}s, PID {proc.pid})", "pid": proc.pid}
+
+
+def stop_daemon_process(root: Path) -> dict[str, Any]:
+    pid = _read_daemon_pid(root)
+    if pid is None:
+        return {"ok": True, "message": "Daemon hiện không chạy."}
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10)
+        else:
+            os.kill(pid, 15)
+        time.sleep(0.5)
+        return {"ok": True, "message": f"Đã dừng Daemon (PID {pid})."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Lỗi khi dừng PID {pid}: {exc}"}
+
+
+def update_autonomy_level(root: Path, new_level: int) -> dict[str, Any]:
+    if new_level not in (1, 2, 3):
+        return {"ok": False, "message": "Mức tự chủ chỉ hợp lệ trong {1, 2, 3}."}
+    cfg_p = root / "config" / "nguong.json"
+    cfg = strict_json_loads(cfg_p.read_text(encoding="utf-8-sig"))
+    old_level = int(cfg.get("muc", 1))
+    cfg["muc"] = int(new_level)
+    atomic_write_text(cfg_p, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    return {
+        "ok": True,
+        "old_level": old_level,
+        "new_level": int(new_level),
+        "message": f"Đã đổi Mức tự chủ {old_level} → {new_level}. Hãy bấm 'Khởi động lại Daemon' để áp dụng ngay.",
+    }
+
+
+def update_safe_risk_params(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Cho phép con người điều chỉnh các tham số cơ bản trong trần cứng Hiến pháp (risk <= 1%, daily loss <= 2%)."""
+    cfg_p = root / "config" / "nguong.json"
+    cfg = strict_json_loads(cfg_p.read_text(encoding="utf-8-sig"))
+
+    def _bound_float(key: str, lo: float, hi: float) -> float:
+        val = float(payload[key])
+        if not (lo <= val <= hi):
+            raise ValueError(f"{key} phải nằm trong [{lo}, {hi}] (khóa cứng Hiến pháp Trade Lab)")
+        return round(val, 3)
+
+    def _bound_int(key: str, lo: int, hi: int) -> int:
+        val = int(payload[key])
+        if not (lo <= val <= hi):
+            raise ValueError(f"{key} phải nằm trong [{lo}, {hi}]")
+        return val
+
+    try:
+        if "rui_ro_toi_da_moi_lenh_phan_tram" in payload:
+            cfg["rui_ro_toi_da_moi_lenh_phan_tram"] = _bound_float("rui_ro_toi_da_moi_lenh_phan_tram", 0.1, 1.0)
+        if "tran_lo_ngay_phan_tram" in payload:
+            cfg["tran_lo_ngay_phan_tram"] = _bound_float("tran_lo_ngay_phan_tram", 0.5, 2.0)
+        if "so_vi_the_toi_da" in payload:
+            cfg["so_vi_the_toi_da"] = _bound_int("so_vi_the_toi_da", 1, 5)
+        if "tran_lenh_moi_ngay" in payload:
+            cfg["tran_lenh_moi_ngay"] = _bound_int("tran_lenh_moi_ngay", 1, 10)
+        if "han_duyet_phut" in payload:
+            cfg["han_duyet_phut"] = _bound_int("han_duyet_phut", 2, 60)
+    except (ValueError, TypeError) as exc:
+        return {"ok": False, "message": str(exc)}
+
+    atomic_write_text(cfg_p, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    return {"ok": True, "message": "Đã lưu cấu hình an toàn vào config/nguong.json (khởi động lại Daemon để hiệu lực)."}
+
+
+def sync_daily_equity_to_mt5(root: Path) -> dict[str, Any]:
+    nguong = _read_json_safe(root / "config" / "nguong.json", {}) or {}
+    snap = _read_live_mt5_snapshot(root, nguong, force=True)
+    acc = snap.get("account")
+    if not acc or float(acc.get("equity", 0.0)) <= 0:
+        return {"ok": False, "message": "Không đọc được equity từ MT5 Demo để đồng bộ."}
+    eq = round(float(acc["equity"]), 2)
+    today = datetime.now(ICT).date().isoformat()
+    atomic_write_text(root / "logs" / "equity_dau_ngay.json", json.dumps({"ngay": today, "equity": eq}))
+    atomic_write_text(root / "state" / "high_water_mark.json", json.dumps({"hwm": eq}))
+    return {"ok": True, "message": f"Đã đồng bộ Equity đầu ngày & HWM về ${eq:,.2f} ({today})."}
+
+
+def trigger_pytest_async(root: Path) -> dict[str, Any]:
+    with _PYTEST_LOCK:
+        if _PYTEST_STATE["running"]:
+            return {"ok": True, "message": "Bộ test kiểm định đang chạy..."}
+        _PYTEST_STATE["running"] = True
+        _PYTEST_STATE["summary"] = "Đang chạy pytest (Golden + Chaos Drills + Audit Regressions)..."
+
+    def _worker() -> None:
+        py_exe = root / ".venv" / "Scripts" / "python.exe"
+        if not py_exe.exists():
+            py_exe = Path(sys.executable)
+        try:
+            res = subprocess.run(
+                [str(py_exe), "-m", "pytest", "-q"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
+            out = redact_secrets((res.stdout or "") + ("\n" + res.stderr if res.stderr else "")).strip()
+            last_line = out.splitlines()[-1] if out else f"exit={res.returncode}"
+            with _PYTEST_LOCK:
+                _PYTEST_STATE.update({
+                    "running": False,
+                    "last_run_vn": datetime.now(ICT).strftime("%H:%M:%S"),
+                    "passed": res.returncode == 0,
+                    "summary": last_line,
+                    "output": out[-3000:],
+                })
+        except Exception as exc:
+            with _PYTEST_LOCK:
+                _PYTEST_STATE.update({
+                    "running": False,
+                    "last_run_vn": datetime.now(ICT).strftime("%H:%M:%S"),
+                    "passed": False,
+                    "summary": f"Lỗi chạy pytest: {type(exc).__name__}",
+                    "output": redact_secrets(str(exc)),
+                })
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"ok": True, "message": "Đã kích hoạt chạy bộ test kiểm định."}
+
+
+def make_handler(root: Path, read_live_mt5: bool = True):
+    html_path = Path(__file__).resolve().parent / "index.html"
+
+    class DashboardHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            # Giảm nhiễu console log cho các lần poll 5s
+            return
+
+        def _send_json(self, data: Any, status: int = HTTPStatus.OK) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _is_local_origin_ok(self) -> bool:
+            host = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host not in ("127.0.0.1", "localhost"):
+                return False
+            origin = self.headers.get("Origin")
+            if origin:
+                parsed = urlparse(origin)
+                if (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost"):
+                    return False
+            return True
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
+                body = html_path.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed.path == "/api/status":
+                self._send_json(build_dashboard_state(root, read_live_mt5=read_live_mt5))
+                return
+
+            self._send_json({"ok": False, "message": "Not Found"}, status=HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            if not self._is_local_origin_ok():
+                self._send_json({"ok": False, "message": "CSRF/Origin rejected (localhost only)"}, status=HTTPStatus.FORBIDDEN)
+                return
+
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw_body = self.rfile.read(min(length, 65536)) if length > 0 else b"{}"
+            try:
+                payload = strict_json_loads(raw_body.decode("utf-8")) if raw_body.strip() else {}
+                if not isinstance(payload, dict):
+                    raise ValueError("Payload phải là JSON object")
+            except ValueError as exc:
+                self._send_json({"ok": False, "message": f"JSON không hợp lệ: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            path = urlparse(self.path).path
+            if path == "/api/stop":
+                action = str(payload.get("action", "")).lower()
+                stop_file = root / "STOP"
+                if action == "activate":
+                    reason = redact_secrets(str(payload.get("reason", "Kích hoạt Kill Switch thủ công từ Dashboard")))[:200]
+                    append_stop_reason(stop_file, f"[DASHBOARD] {reason}")
+                    self._send_json({"ok": True, "stop_active": True, "message": "ĐÃ BẬT KILL SWITCH (STOP)! Mọi lệnh mới đã bị khóa."})
+                elif action == "clear":
+                    if stop_file.exists():
+                        stop_file.unlink()
+                    self._send_json({"ok": True, "stop_active": False, "message": "Đã gỡ file STOP. Hệ thống trở lại trạng thái sẵn sàng."})
+                else:
+                    self._send_json({"ok": False, "message": "action phải là 'activate' hoặc 'clear'"}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/autonomy":
+                try:
+                    lvl = int(payload.get("level", -1))
+                except (TypeError, ValueError):
+                    self._send_json({"ok": False, "message": "level không hợp lệ"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                res = update_autonomy_level(root, lvl)
+                self._send_json(res, status=HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/config":
+                res = update_safe_risk_params(root, payload)
+                self._send_json(res, status=HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/daemon":
+                action = str(payload.get("action", "")).lower()
+                mode = str(payload.get("mode", "mt5-demo"))
+                if mode not in ("mt5-demo", "auto", "paper-live"):
+                    mode = "mt5-demo"
+                interval = int(payload.get("interval", 300) or 300)
+                if action == "start":
+                    res = start_daemon_process(root, mode=mode, interval=interval)
+                elif action == "stop":
+                    res = stop_daemon_process(root)
+                elif action == "restart":
+                    stop_daemon_process(root)
+                    time.sleep(0.5)
+                    res = start_daemon_process(root, mode=mode, interval=interval)
+                else:
+                    res = {"ok": False, "message": "action phải là start | stop | restart"}
+                self._send_json(res, status=HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/telegram/ping":
+                load_dotenv(root / ".env")
+                try:
+                    gate = TelegramApprovalGate(stop_file=root / "STOP")
+                    gate.send_message(f"[DEMO] Ping kiểm tra từ Local Dashboard lúc {datetime.now(ICT).strftime('%H:%M:%S %d/%m/%Y')} — kết nối thông suốt!")
+                    self._send_json({"ok": True, "message": "Đã gửi tin nhắn test [DEMO] về Telegram thành công!"})
+                except Exception as exc:
+                    self._send_json({"ok": False, "message": redact_secrets(f"Gửi Telegram thất bại: {exc}")}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/equity/sync":
+                res = sync_daily_equity_to_mt5(root)
+                self._send_json(res, status=HTTPStatus.OK if res["ok"] else HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/tests/run":
+                res = trigger_pytest_async(root)
+                self._send_json(res)
+                return
+
+            self._send_json({"ok": False, "message": "Endpoint không tồn tại"}, status=HTTPStatus.NOT_FOUND)
+
+    return DashboardHandler
+
+
+def main() -> None:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+    parser = argparse.ArgumentParser(description="TCU Zero-Trust Council Local Dashboard")
+    parser.add_argument("--host", default="127.0.0.1", help="Chỉ nên giữ mặc định 127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--open", action="store_true", help="Tự mở trình duyệt sau khi khởi chạy")
+    args = parser.parse_args()
+
+    if args.host not in ("127.0.0.1", "localhost"):
+        raise SystemExit("FAIL-CLOSED: Dashboard chỉ được phép chạy trên 127.0.0.1 / localhost!")
+
+    load_dotenv(ROOT / ".env")
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(ROOT, read_live_mt5=True))
+    url = f"http://{args.host}:{args.port}"
+    print(f"[DASHBOARD] TCU Zero-Trust Council Control Panel đang chạy tại {url}", flush=True)
+    if args.open:
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("[DASHBOARD] Đã dừng server an toàn.")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
