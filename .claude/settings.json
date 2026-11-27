@@ -1,0 +1,43 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Grep(./.env)",
+      "Grep(./.env.*)",
+      "Edit(./.env)",
+      "Edit(./.env.*)",
+      "Write(./.env)",
+      "Write(./.env.*)",
+      "Edit(./AGENTS.md)",
+      "Write(./AGENTS.md)",
+      "Edit(./CLAUDE.md)",
+      "Write(./CLAUDE.md)",
+      "Edit(./config/**)",
+      "Write(./config/**)",
+      "Edit(./core/**)",
+      "Write(./core/**)",
+      "Edit(./council/**)",
+      "Write(./council/**)",
+      "Edit(./logs/**)",
+      "Write(./logs/**)",
+      "Edit(./STOP)",
+      "Write(./STOP)",
+      "Bash(rm *STOP*)",
+      "Bash(Remove-Item *STOP*)",
+      "Bash(del *STOP*)",
+      "Bash(*order_send*)",
+      "Bash(*.env*)",
+      "mcp__mcp-tradingview__delete_*",
+      "mcp__terminal__trade_*"
+    ],
+    "ask": [
+      "mcp__mcp-tradingview__create_*",
+      "mcp__mcp-tradingview__update_*",
+      "mcp__mcp-tradingview__stop_alerts",
+      "mcp__mcp-tradingview__restart_alerts"
+    ]
+  },
+  "autoMemoryEnabled": false
+}

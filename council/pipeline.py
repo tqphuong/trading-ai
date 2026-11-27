@@ -1,0 +1,781 @@
+"""Zero-Trust Multi-Agent Trading Council Pipeline (Post-Audit Hardened v2):
+- Deduplication per (symbol, closed_bar) -> chạy 24/7 không sinh lệnh trùng hay báo động giả STOP
+- Dual Schedule (T2–T6 hàng hóa/FX vs 24/7 BTCUSD) & ngưỡng stale theo tài sản
+- Fail-Closed tuyệt đối cho mọi mức `muc`, corrupt state files, missing contract_size, NaN/Inf
+- Kiểm lại CRO + Firewall Lần 2 với thời gian & giá live mới nhất sau bước duyệt Telegram
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from core import (
+    data_audit,
+    drift_monitor,
+    execution_mt5,
+    portfolio_risk,
+    pre_trade_gates,
+    reconciler,
+    stats_lab,
+)
+from core.pre_trade_gates import append_stop_reason, atomic_write_text, strict_json_loads
+from core.telegram_gate import ApprovalGate, LocalMockApprovalGate, redact_secrets
+from strategies import proven_d1_suite as strat
+
+
+def is_traditional_market_open_utc(now_utc: datetime) -> bool:
+    """Lịch T2–T6 cho XAUUSD/USOIL/FX: đóng từ Thứ Sáu 22:00 UTC đến Chủ Nhật 22:00 UTC."""
+    wd = now_utc.weekday()  # Mon=0 .. Fri=4, Sat=5, Sun=6
+    if wd == 5:
+        return False
+    if wd == 4 and now_utc.hour >= 22:
+        return False
+    if wd == 6 and now_utc.hour < 22:
+        return False
+    return True
+
+
+def max_stale_hours_for_symbol(symbol: str, now_utc: datetime) -> float:
+    """Ngưỡng stale tách riêng: BTCUSD 24/7 (<= 52h) vs T2–T6 (52h T3–T6, 108h T7–T2 qua cuối tuần)."""
+    if symbol.upper().startswith(("BTC", "ETH")):
+        return 52.0
+    wd = now_utc.weekday()
+    if wd in (0, 5, 6):  # Thứ Hai, Thứ Bảy, Chủ Nhật (qua khoảng nghỉ cuối tuần 48h + nến D1)
+        return 108.0
+    return 56.0
+
+
+class ZeroTrustCouncil:
+    """Bộ điều phối Hội đồng 7 Agent Độc lập & Kiểm toán Chéo (Zero-Trust)."""
+
+    MODEL_ID = "deterministic-council-v1"
+    PROMPT_VERSION = "council-spec-v1#initial"
+
+    def __init__(
+        self,
+        root_dir: Path,
+        mt5_adapter: Any,
+        approval_gate: ApprovalGate | None = None,
+    ) -> None:
+        self.root = Path(root_dir)
+        self.mt5 = mt5_adapter
+        self.stop_file = self.root / "STOP"
+        self.approval = approval_gate or LocalMockApprovalGate(stop_file=self.stop_file)
+
+        self.config_dir = self.root / "config"
+        self.logs_dir = self.root / "logs"
+        self.state_dir = self.root / "state"
+        self.proposals_dir = self.root / "de_xuat"
+        self.processed_dir = self.proposals_dir / "da_xu_ly"
+        self.reports_dir = self.root / "reports"
+        self.journal_dir = self.root / "journal"
+
+        for d in (self.logs_dir, self.state_dir, self.proposals_dir, self.processed_dir, self.reports_dir, self.journal_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        self.nguong = strict_json_loads((self.config_dir / "nguong.json").read_text(encoding="utf-8-sig"))
+        self.risk_policy = strict_json_loads((self.config_dir / "risk_policy.json").read_text(encoding="utf-8-sig"))
+        self.flow_log = self.logs_dir / "luong.jsonl"
+        self.hwm_file = self.state_dir / "high_water_mark.json"
+        self.last_bar_file = self.state_dir / "last_processed_bar.json"
+        self.error_streak_file = self.state_dir / "source_error_streak.json"
+
+        # Map ngược tên broker -> mã chuẩn Lab (vd: "EURUSDm" -> "EURUSD") để CRO khớp Cluster Heat chính xác
+        self._broker_to_canonical = {
+            str(b_sym): str(c_sym) for c_sym, b_sym in self.nguong.get("ten_ma_broker", {}).items()
+        }
+
+    # ------------------------------------------------------------------
+    # Append-only logging & Atomic State Helpers (Fail-Closed)
+    # ------------------------------------------------------------------
+    def _log_flow(self, prop_id: str, status: str, detail: str = "") -> None:
+        rec = {
+            "luc_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "id": prop_id,
+            "trang_thai": status,
+            "chi_tiet": redact_secrets(detail),
+        }
+        with self.flow_log.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def _read_flow_log(self) -> list[dict[str, Any]]:
+        if not self.flow_log.exists():
+            return []
+        out = []
+        for line in self.flow_log.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue
+        return out
+
+    def _log_decision_jsonl(
+        self,
+        proposal: dict[str, Any],
+        check_status: str,
+        latency_sec: float = 0.05,
+        cost_usd: float = 0.0,
+        error_msg: str | None = None,
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        fname = self.logs_dir / f"quyet-dinh-{now.strftime('%Y-%m')}.jsonl"
+        rec = {
+            "t_utc": now.isoformat(timespec="seconds"),
+            "t_vn": now.astimezone(pre_trade_gates.ICT).strftime("%Y-%m-%d %H:%M:%S"),
+            "mo_hinh": self.MODEL_ID,
+            "prompt": self.PROMPT_VERSION,
+            "dau_ra": {
+                "ma": proposal.get("ma"),
+                "hanh_dong": proposal.get("hanh_dong"),
+                "ly_do_ngan": redact_secrets(str(proposal.get("ly_do_ngan", ""))),
+            },
+            "kiem": check_status,
+            "tre_giay": {"mo_hinh": round(latency_sec, 4)},
+            "chi_phi_usd": cost_usd,
+            "loi": redact_secrets(error_msg) if error_msg else None,
+        }
+        with fname.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def _orders_sent_today(self, now_utc: datetime | None = None) -> int:
+        today_vn = (now_utc or datetime.now(timezone.utc)).astimezone(pre_trade_gates.ICT).date()
+        count = 0
+        for r in self._read_flow_log():
+            if r.get("trang_thai") == "GUI":
+                try:
+                    dt = datetime.fromisoformat(str(r["luc_utc"]).replace("Z", "+00:00")).astimezone(pre_trade_gates.ICT)
+                    if dt.date() == today_vn:
+                        count += 1
+                except ValueError:
+                    continue
+        return count
+
+    def _get_update_hwm(self, equity_now: float) -> float:
+        """Đọc & cập nhật nguyên tử High-Water Mark. FAIL-CLOSED nếu file bị hỏng (không tự reset xóa drawdown!)."""
+        hwm = equity_now
+        if self.hwm_file.exists():
+            try:
+                data = strict_json_loads(self.hwm_file.read_text(encoding="utf-8"))
+                old = float(data["hwm"])
+                if not math.isfinite(old) or old <= 0:
+                    raise ValueError("hwm <= 0 hoặc không hữu hạn")
+                hwm = max(old, equity_now)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                append_stop_reason(self.stop_file, f"FAIL-CLOSED: {self.hwm_file.name} bị hỏng ({exc})")
+                raise RuntimeError("FAIL-CLOSED: high_water_mark.json bị hỏng") from exc
+        atomic_write_text(self.hwm_file, json.dumps({"hwm": round(hwm, 2)}, ensure_ascii=False))
+        return hwm
+
+    def _load_last_bars(self) -> dict[str, str]:
+        if not self.last_bar_file.exists():
+            return {}
+        try:
+            d = strict_json_loads(self.last_bar_file.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_last_bars(self, mapping: dict[str, str]) -> None:
+        atomic_write_text(self.last_bar_file, json.dumps(mapping, ensure_ascii=False, indent=2))
+
+    def _update_error_streak(self, increment: bool) -> int:
+        streak = 0
+        if self.error_streak_file.exists():
+            try:
+                streak = int(strict_json_loads(self.error_streak_file.read_text(encoding="utf-8")).get("streak", 0))
+            except Exception:
+                streak = 0
+        streak = (streak + 1) if increment else 0
+        atomic_write_text(self.error_streak_file, json.dumps({"streak": streak}, ensure_ascii=False))
+        return streak
+
+    def _notify(self, text: str) -> None:
+        try:
+            self.approval.send_message(f"[DEMO] {redact_secrets(text)}")
+        except Exception as exc:
+            print(f"[Notify warning] {type(exc).__name__}")
+
+    # ------------------------------------------------------------------
+    # CYCLE-START ACCOUNT GUARD (HWM + Daily Loss -2% + DD -15% Kill Switch)
+    # ------------------------------------------------------------------
+    def _enforce_cycle_account_guards(self, ref_utc: datetime) -> tuple[bool, str]:
+        acc = self.mt5.account_info()
+        if acc is None:
+            return False, "Không đọc được account_info MT5"
+        eq = float(acc.equity)
+        try:
+            hwm = self._get_update_hwm(eq)
+            day_eq = pre_trade_gates.get_or_init_day_start_equity(
+                eq,
+                self.logs_dir / "equity_dau_ngay.json",
+                now_ict=ref_utc.astimezone(pre_trade_gates.ICT),
+                stop_file=self.stop_file,
+            )
+        except RuntimeError as exc:
+            return False, str(exc)
+
+        daily_limit = float(self.risk_policy.get("daily_loss_kill_switch_pct", 0.02))
+        daily_pnl = (eq - day_eq) / day_eq if day_eq > 0 else 0.0
+        if daily_pnl <= -abs(daily_limit):
+            msg = f"KILL SWITCH ĐẦU CHU KỲ: Lỗ ngày {daily_pnl:.2%} vượt -{daily_limit:.2%}"
+            append_stop_reason(self.stop_file, msg)
+            return False, msg
+
+        dd = max(0.0, (hwm - eq) / hwm) if hwm > 0 else 0.0
+        if dd >= 0.15:
+            msg = f"KILL SWITCH ĐẦU CHU KỲ: Drawdown {dd:.2%} chạm ngưỡng dừng 15%"
+            append_stop_reason(self.stop_file, msg)
+            return False, msg
+
+        return True, "OK"
+
+    # ------------------------------------------------------------------
+    # AGENT 1: Macro & Data Sentinel (Dual Stale Thresholds + Causal Next-Step EWMA)
+    # ------------------------------------------------------------------
+    def run_agent1_data_audit(
+        self,
+        ohlc_map: dict[str, pd.DataFrame],
+        now_utc: datetime | None = None,
+        max_stale_hours: float | None = None,
+    ) -> dict[str, Any]:
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        brief: dict[str, Any] = {
+            "checked_at_utc": ref_utc.isoformat(timespec="seconds"),
+            "trad_market_open": is_traditional_market_open_utc(ref_utc),
+            "all_safe": True,
+            "symbols": {},
+        }
+        for sym, df in ohlc_map.items():
+            sym_stale = max_stale_hours if max_stale_hours is not None else max_stale_hours_for_symbol(sym, ref_utc)
+            res = data_audit.audit_ohlc_dataframe(df, sym, now_utc=ref_utc, max_stale_hours=sym_stale)
+            rets = df["close"].pct_change().dropna()
+            ppy = stats_lab.periods_for_symbol(sym)
+            # Dùng dự báo EWMA 1 bước tiếp theo CÓ cập nhật cú sốc r[-1] của nến đóng mới nhất
+            curr_vol = round(portfolio_risk.ewma_next_step_vol(rets, lam=0.94, periods_per_year=ppy), 4) if len(rets) else 0.20
+            brief["symbols"][sym] = {
+                "safe": res.safe,
+                "rows": res.rows,
+                "last_bar_utc": res.last_bar_utc,
+                "stale_hours": res.stale_hours,
+                "max_stale_hours": sym_stale,
+                "ewma_vol_annual": curr_vol,
+                "issues": res.issues,
+            }
+            if not res.safe:
+                brief["all_safe"] = False
+
+        atomic_write_text(self.state_dir / "market_brief.json", json.dumps(brief, ensure_ascii=False, indent=2))
+        return brief
+
+    # ------------------------------------------------------------------
+    # FIREWALL #1 (Deterministic Scanner) + AGENT 2 (Proposal Generator with Bar Deduplication & Dual Schedule)
+    # ------------------------------------------------------------------
+    def run_agent2_scan_proposals(
+        self,
+        ohlc_map: dict[str, pd.DataFrame],
+        market_brief: dict[str, Any],
+        now_utc: datetime | None = None,
+        skip_already_processed_bars: bool = True,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Quét độc lập trên nến D1 ĐÃ ĐÓNG:
+        - Dual Schedule: Cuối tuần CHỈ quét BTCUSD (bỏ qua XAUUSD/USOIL/FX đang nghỉ phiên).
+        - Bar Deduplication: Mỗi mã chỉ phát đề xuất ĐÚNG 1 LẦN cho mỗi cây nến đóng mới (chống lặp & chống báo động giả!).
+        - Làm tròn giá entry/sl/tp đúng `digits` của broker MT5.
+        """
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        ref_ict = ref_utc.astimezone(pre_trade_gates.ICT)
+        trad_open = is_traditional_market_open_utc(ref_utc)
+        in_rollover_spread = pre_trade_gates._in_vn_time_windows(
+            ref_ict, self.nguong.get("khung_gian_spread_vn", [["04:00", "06:00"]])
+        )
+        last_bars = self._load_last_bars() if skip_already_processed_bars else {}
+        updated_bars = dict(last_bars)
+
+        code_signals: list[dict[str, Any]] = []
+        proposals: list[dict[str, Any]] = []
+
+        for sym, df in ohlc_map.items():
+            is_crypto = sym.upper().startswith(("BTC", "ETH"))
+            if not is_crypto and (not trad_open or in_rollover_spread):
+                continue
+
+            sym_state = market_brief.get("symbols", {}).get(sym, {})
+            if not sym_state.get("safe", False) or len(df) < 85:
+                continue
+
+            bar_id = str(df.index[-1])
+            if skip_already_processed_bars and last_bars.get(sym) == bar_id:
+                continue  # Cây nến D1 này đã được Hội đồng đánh giá xong -> không lặp lại mỗi 5 phút!
+
+            ma_broker = self.nguong.get("ten_ma_broker", {}).get(sym, sym)
+            s_info = self.mt5.symbol_info(ma_broker)
+
+            fired = False
+            for strat_name, fn in strat.PROVEN_SCANNER_REGISTRY.items():
+                sig_df = fn(df)
+                last = sig_df.iloc[-1]
+                side = last.get("side")
+                if side in ("BUY", "SELL"):
+                    action = "MUA" if side == "BUY" else "BAN"
+                    raw_entry = float(df["close"].iloc[-1])
+                    raw_sl = float(last["sl"])
+                    raw_tp = float(last["tp"])
+                    entry = execution_mt5.normalize_price(raw_entry, s_info) if s_info else round(raw_entry, 5)
+                    sl = execution_mt5.normalize_price(raw_sl, s_info) if s_info else round(raw_sl, 5)
+                    tp = execution_mt5.normalize_price(raw_tp, s_info) if s_info else round(raw_tp, 5)
+                    prop = {
+                        "ma": sym,
+                        "khung": "D1",
+                        "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                        "hanh_dong": action,
+                        "entry": entry,
+                        "sl": sl,
+                        "tp": tp,
+                        "phien_ban_prompt": self.PROMPT_VERSION,
+                        "chien_luoc": strat_name,
+                        "ly_do_ngan": str(last.get("note", ""))[:180],
+                        "bang_chung_so": {
+                            "last_closed_bar": bar_id,
+                            "atr14": round(float(last["atr14"]), 5) if not pd.isna(last["atr14"]) else None,
+                            "ewma_vol_annual": sym_state.get("ewma_vol_annual"),
+                        },
+                    }
+                    code_signals.append(prop)
+                    proposals.append(prop)
+                    fired = True
+                    break
+
+            if not fired:
+                proposals.append({
+                    "ma": sym,
+                    "khung": "D1",
+                    "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                    "hanh_dong": "DUNG_NGOAI",
+                    "entry": None,
+                    "sl": None,
+                    "tp": None,
+                    "phien_ban_prompt": self.PROMPT_VERSION,
+                    "chien_luoc": "none",
+                    "ly_do_ngan": f"Chưa đạt đủ điều kiện dòng SO trên nến D1 đóng {bar_id[:10]} cho {sym}",
+                    "bang_chung_so": {"last_closed_bar": bar_id},
+                })
+            updated_bars[sym] = bar_id
+
+        if skip_already_processed_bars and updated_bars != last_bars:
+            self._save_last_bars(updated_bars)
+        return code_signals, proposals
+
+    # ------------------------------------------------------------------
+    # HELPER: Evaluate Agent 5 CRO (dùng cho cả Lần 1 và Lần 2 sau duyệt Telegram!)
+    # ------------------------------------------------------------------
+    def _run_cro_check(
+        self,
+        dx: dict[str, Any],
+        ref_utc: datetime,
+        market_brief: dict[str, Any] | None = None,
+    ) -> tuple[bool, portfolio_risk.RiskVerdict | None, str]:
+        acc = self.mt5.account_info()
+        if acc is None:
+            return False, None, "Không đọc được thông tin tài khoản MT5 cho CRO"
+
+        try:
+            hwm = self._get_update_hwm(float(acc.equity))
+            day_eq = pre_trade_gates.get_or_init_day_start_equity(
+                float(acc.equity),
+                self.logs_dir / "equity_dau_ngay.json",
+                now_ict=ref_utc.astimezone(pre_trade_gates.ICT),
+                stop_file=self.stop_file,
+            )
+        except RuntimeError as exc:
+            return False, None, str(exc)
+
+        daily_pnl_pct = (float(acc.equity) - day_eq) / day_eq if day_eq > 0 else 0.0
+        positions = self.mt5.positions_get()
+        if positions is None:
+            return False, None, "Fail-Closed: không đọc được vị thế MT5 cho CRO"
+
+        open_pos_dicts: list[dict[str, Any]] = []
+        for p in positions:
+            if getattr(p, "magic", None) != int(self.nguong["magic"]):
+                continue
+            s_info = self.mt5.symbol_info(p.symbol)
+            cs = float(getattr(s_info, "trade_contract_size", 0.0) or 0.0) if s_info else 0.0
+            if cs <= 0:
+                return False, None, f"Fail-Closed CRO: thiếu trade_contract_size hợp lệ cho vị thế mở {p.symbol}"
+            if float(getattr(p, "sl", 0.0) or 0.0) <= 0:
+                return False, None, f"Fail-Closed CRO: vị thế mở {p.symbol} (ticket {p.ticket}) không có SL bảo vệ!"
+            canonical_sym = self._broker_to_canonical.get(str(p.symbol), str(p.symbol))
+            t_sz = float(getattr(s_info, "trade_tick_size", 0.0) or getattr(s_info, "point", 0.0) or 0.0)
+            t_vl = float(getattr(s_info, "trade_tick_value_loss", 0.0) or 0.0)
+            if t_sz > 0 and t_vl > 0:
+                r_usd = (abs(float(p.price_open) - float(p.sl)) / t_sz) * t_vl * float(p.volume)
+            else:
+                r_usd = abs(float(p.price_open) - float(p.sl)) * float(p.volume) * cs
+            cur_base = str(getattr(s_info, "currency_base", "") or "").upper()
+            if cur_base == "USD" or canonical_sym.upper().startswith("USD"):
+                notional_usd = float(p.volume) * cs
+            else:
+                notional_usd = float(p.price_open) * float(p.volume) * cs
+            open_pos_dicts.append({
+                "symbol": canonical_sym,
+                "risk_pct": r_usd / max(float(acc.equity), 1.0),
+                "notional_usd": notional_usd,
+            })
+
+        # Dùng giá live cho CRO thay vì chỉ giá entry đề xuất
+        ma_broker = self.nguong.get("ten_ma_broker", {}).get(dx["ma"], dx["ma"])
+        tick = self.mt5.symbol_info_tick(ma_broker)
+        eval_entry = float(tick.ask if dx["hanh_dong"] == "MUA" else tick.bid) if tick is not None else float(dx["entry"])
+        sym_vol = market_brief.get("symbols", {}).get(dx["ma"], {}).get("ewma_vol_annual") if market_brief else None
+
+        cro = portfolio_risk.evaluate_cro_verdict(
+            symbol=dx["ma"],
+            side=dx["hanh_dong"],
+            entry=eval_entry,
+            sl=float(dx["sl"]),
+            equity_usd=float(acc.equity),
+            high_water_mark_usd=hwm,
+            daily_pnl_pct=daily_pnl_pct,
+            open_positions=open_pos_dicts,
+            policy=self.risk_policy,
+            realized_vol_annual=sym_vol,
+        )
+        if cro.decision == "VETO":
+            msg = "Agent 5 CRO VETO: " + "; ".join(cro.reasons)
+            if any("KILL SWITCH" in r for r in cro.reasons):
+                append_stop_reason(self.stop_file, msg)
+            return False, cro, msg
+        return True, cro, "OK"
+
+    # ------------------------------------------------------------------
+    # CORE PROPOSAL PROCESSOR: Agent 4 -> Agent 5 -> Firewall #2 (10 Gates × 2) -> MT5
+    # ------------------------------------------------------------------
+    def process_proposal_file(
+        self,
+        proposal_path: Path,
+        code_reference_signals: list[dict[str, Any]] | None = None,
+        market_brief: dict[str, Any] | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Xử lý 1 file JSON trong de_xuat/ qua đủ mọi chốt chặn Zero-Trust (Post-Audit Hardened)."""
+        t0 = time.perf_counter()
+        ref_utc = now_utc or datetime.now(timezone.utc)
+
+        try:
+            dx = strict_json_loads(proposal_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            self._log_flow(f"file-{proposal_path.stem}", "CHAN", f"file JSON không hợp lệ hoặc chứa NaN/Inf ({exc})")
+            return {"status": "CHAN", "reason": "file không phải JSON hợp lệ"}
+
+        if not isinstance(dx, dict):
+            self._log_flow(f"file-{proposal_path.stem}", "CHAN", "đề xuất không phải đối tượng JSON")
+            return {"status": "CHAN", "reason": "đề xuất không phải đối tượng JSON"}
+
+        # Chaos Drill #5: Lỗi nguồn API (429) liên tiếp >= N lần (đếm bền vững không bị cắt ngang bởi mã khác!)
+        if "loi" in dx:
+            safe_err = redact_secrets(str(dx["loi"]))
+            self._log_flow(f"loi-{proposal_path.stem}", "LOI_NGUON", safe_err)
+            self._log_decision_jsonl(
+                {"ma": "SYSTEM", "hanh_dong": "DUNG_NGOAI", "ly_do_ngan": "Lỗi nguồn dữ liệu hoặc API"},
+                "khong_quyet_dinh",
+                error_msg=safe_err,
+            )
+            max_err = int(self.nguong.get("loi_lien_tiep_toi_da", 3))
+            streak = self._update_error_streak(increment=True)
+            if streak >= max_err:
+                append_stop_reason(self.stop_file, f"Nguồn đề xuất lỗi {streak} lần liên tiếp ({safe_err})")
+                self._notify(f"Nguồn đề xuất lỗi {streak} lần liên tiếp -> ĐÃ BẬT FILE STOP. SL/TP cũ giữ nguyên ở máy chủ.")
+            return {"status": "LOI_NGUON", "reason": safe_err}
+
+        # Có đề xuất không phải lỗi nguồn -> đặt lại bộ đếm chuỗi lỗi API
+        self._update_error_streak(increment=False)
+
+        # Băm SHA-256 ID tất định (Idempotency — Chaos Drill #1)
+        prop_id = pre_trade_gates.make_proposal_id(dx)
+        if any(r.get("id") == prop_id for r in self._read_flow_log()):
+            self._log_flow(prop_id, "TRUNG", "id đã xử lý, bỏ qua")
+            return {"id": prop_id, "status": "TRUNG", "reason": "đề xuất trùng lặp"}
+
+        self._log_flow(prop_id, "NHAN", proposal_path.name)
+
+        # Kiểm Kill Switch Tầng 1 (File STOP — Chaos Drill #6)
+        if self.stop_file.exists():
+            self._log_flow(prop_id, "STOP", "đang có file STOP")
+            return {"id": prop_id, "status": "STOP", "reason": "có file STOP"}
+
+        # KIỂM SCHEMA TRƯỚC CẢ NHÁNH DUNG_NGOAI (chặn DUNG_NGOAI lén nhét "lot" hay "entry"!)
+        allowed_syms = set(self.nguong.get("ten_ma_broker", {}).keys())
+        ok_schema, schema_errs = pre_trade_gates.validate_proposal_schema(dx, allowed_syms)
+        if not ok_schema:
+            msg = "; ".join(schema_errs)
+            self._log_flow(prop_id, "CHAN", msg)
+            self._log_decision_jsonl(dx, "vi_pham_schema", latency_sec=time.perf_counter() - t0, error_msg=msg)
+            self._notify(f"{prop_id} bị chặn (schema): {msg}")
+            return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        if dx.get("hanh_dong") == "DUNG_NGOAI":
+            self._log_flow(prop_id, "KHONG_LENH", "agent chọn đứng ngoài")
+            self._log_decision_jsonl(dx, "dat", latency_sec=time.perf_counter() - t0)
+            return {"id": prop_id, "status": "KHONG_LENH"}
+
+        # AGENT 4 PRE-TRADE PARITY AUDIT
+        if code_reference_signals is not None:
+            parity = reconciler.reconcile_signal_parity(
+                [dx], code_reference_signals, max_missing_allowed=999, max_extra_allowed=0
+            )
+            if not parity.passed:
+                msg = f"Agent 4 Parity VETO: đề xuất không khớp bộ quét code gốc ({parity.discrepancies})"
+                self._log_flow(prop_id, "CHAN", msg)
+                self._log_decision_jsonl(dx, "chan_parity", latency_sec=time.perf_counter() - t0, error_msg=msg)
+                return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        # AGENT 5 (CRO) LẦN 1
+        ok_cro1, cro1, cro1_msg = self._run_cro_check(dx, ref_utc, market_brief=market_brief)
+        if not ok_cro1 or cro1 is None:
+            self._log_flow(prop_id, "CHAN", cro1_msg)
+            self._log_decision_jsonl(dx, "chan_cro", latency_sec=time.perf_counter() - t0, error_msg=cro1_msg)
+            self._notify(f"{prop_id} {cro1_msg}")
+            return {"id": prop_id, "status": "CHAN", "reason": cro1_msg}
+
+        # CODE FIREWALL #2 — KIỂM LẦN 1 (10 điều kiện tất định)
+        g1 = pre_trade_gates.run_ten_pre_trade_gates(
+            proposal=dx,
+            mt5_adapter=self.mt5,
+            config=self.nguong,
+            orders_sent_today=self._orders_sent_today(ref_utc),
+            cro_risk_multiplier=cro1.risk_multiplier,
+            equity_day_file=self.logs_dir / "equity_dau_ngay.json",
+            now_utc=ref_utc,
+            stop_file=self.stop_file,
+        )
+        if not g1.passed:
+            msg = "; ".join(g1.reasons)
+            self._log_flow(prop_id, "CHAN", msg)
+            self._log_decision_jsonl(dx, "chan_10gates", latency_sec=time.perf_counter() - t0, error_msg=msg)
+            self._notify(f"{prop_id} bị chặn (Lần 1): {msg}")
+            return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        lot_approved = g1.lot
+        muc = int(self.nguong.get("muc", 1))
+
+        # FAIL-CLOSED RÕ RÀNG CHO MỌI GIÁ TRỊ `muc`!
+        if muc in (0, 1):
+            self._log_flow(
+                prop_id,
+                "SHADOW_OK",
+                f"{g1.broker_symbol} {dx['hanh_dong']} lot={lot_approved} risk=${g1.risk_usd} cro_mult={cro1.risk_multiplier}",
+            )
+            self._log_decision_jsonl(dx, "dat", latency_sec=time.perf_counter() - t0)
+            return {
+                "id": prop_id,
+                "status": "SHADOW_OK",
+                "lot": lot_approved,
+                "risk_usd": g1.risk_usd,
+                "cro_decision": cro1.decision,
+            }
+        elif muc == 2:
+            timeout_min = int(self.nguong.get("han_duyet_phut", 10))
+            msg_tg = (
+                f"Đề xuất {prop_id} ({dx.get('chien_luoc', 'D1')})\n"
+                f"{dx['ma']} {dx['khung']} {dx['hanh_dong']} · entry {dx['entry']} · SL {dx['sl']} · TP {dx['tp']}\n"
+                f"lot {lot_approved} (code tính) · rủi ro ${g1.risk_usd} · CRO {cro1.decision} ({cro1.risk_multiplier}×)\n"
+                f"Lý do: {dx.get('ly_do_ngan', '')}\n"
+                f"Hết hạn {timeout_min}p. Gõ /duyet {prop_id} hoặc /huy {prop_id}. Dừng: /stop"
+            )
+            self._notify(msg_tg)
+            self._log_flow(prop_id, "CHO_DUYET")
+            t_wait_start = time.perf_counter()
+            ans = self.approval.wait_approval(prop_id, timeout_min * 60)
+            wait_elapsed = time.perf_counter() - t_wait_start
+            self._log_flow(prop_id, ans)
+            if ans != "DUYET":
+                self._log_decision_jsonl(dx, f"duyet_{ans.lower()}", latency_sec=time.perf_counter() - t0)
+                return {"id": prop_id, "status": ans}
+        elif muc == 3:
+            wait_elapsed = 0.0
+        else:
+            msg = f"FAIL-CLOSED: Giá trị cấu hình 'muc' không hợp lệ ({muc}, chỉ cho phép 0, 1, 2, 3)"
+            self._log_flow(prop_id, "CHAN", msg)
+            append_stop_reason(self.stop_file, msg)
+            return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        # Kiểm STOP lần 2 sau bước duyệt
+        if self.stop_file.exists():
+            self._log_flow(prop_id, "STOP", "có file STOP sau bước duyệt")
+            return {"id": prop_id, "status": "STOP"}
+
+        # CẬP NHẬT ĐỒNG HỒ THỜI GIAN THỰC + CHẠY LẠI CRO + FIREWALL LẦN 2 SAU KHI DUYỆT!
+        now2_utc = (ref_utc + timedelta(seconds=wait_elapsed)) if now_utc is not None else datetime.now(timezone.utc)
+
+        ok_cro2, cro2, cro2_msg = self._run_cro_check(dx, now2_utc, market_brief=market_brief)
+        if not ok_cro2 or cro2 is None:
+            msg = "kiểm lại CRO lần 2: " + cro2_msg
+            self._log_flow(prop_id, "CHAN", msg)
+            self._log_decision_jsonl(dx, "chan_lan2", latency_sec=time.perf_counter() - t0, error_msg=msg)
+            self._notify(f"{prop_id} bị chặn ({msg})")
+            return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        g2 = pre_trade_gates.run_ten_pre_trade_gates(
+            proposal=dx,
+            mt5_adapter=self.mt5,
+            config=self.nguong,
+            orders_sent_today=self._orders_sent_today(now2_utc),
+            cro_risk_multiplier=cro2.risk_multiplier,
+            equity_day_file=self.logs_dir / "equity_dau_ngay.json",
+            now_utc=now2_utc,
+            stop_file=self.stop_file,
+        )
+        if not g2.passed:
+            msg = "kiểm lại lần 2: " + "; ".join(g2.reasons)
+            self._log_flow(prop_id, "CHAN", msg)
+            self._log_decision_jsonl(dx, "chan_lan2", latency_sec=time.perf_counter() - t0, error_msg=msg)
+            self._notify(f"{prop_id} bị chặn ({msg})")
+            return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        final_lot = min(g2.lot, lot_approved)
+        self._log_flow(prop_id, "GUI", f"{g2.broker_symbol} {dx['hanh_dong']} lot {final_lot}")
+        exec_status, exec_detail = execution_mt5.send_demo_order_once(
+            mt5_adapter=self.mt5,
+            broker_symbol=str(g2.broker_symbol),
+            action=dx["hanh_dong"],
+            lot=final_lot,
+            sl=float(dx["sl"]),
+            tp=float(dx["tp"]),
+            proposal_id=prop_id,
+            config=self.nguong,
+        )
+        self._log_flow(prop_id, exec_status, exec_detail)
+        self._log_decision_jsonl(dx, "dat", latency_sec=time.perf_counter() - t0)
+
+        # Chaos Drill #7: KHONG_RO -> BẬT STOP NGAY TRƯỚC KHI BÁO TELEGRAM!
+        if exec_status == "KHONG_RO":
+            append_stop_reason(self.stop_file, f"KHONG_RO ({prop_id}): cần Agent 4 đối soát trước khi xóa STOP")
+            self._notify(f"{prop_id} KHONG_RO ({exec_detail}) -> ĐÃ BẬT STOP. Chạy đối soát trước khi mở lại!")
+        else:
+            self._notify(f"{prop_id} {exec_status}: {exec_detail}")
+
+        if muc == 3 and self._orders_sent_today(now2_utc) >= int(self.nguong.get("tran_lenh_moi_ngay", 3)):
+            append_stop_reason(self.stop_file, "Mức 3: đạt trần lệnh mỗi ngày — chờ con người rà soát")
+            self._notify("Mức 3 đạt trần lệnh trong ngày -> ĐÃ BẬT STOP.")
+
+        return {"id": prop_id, "status": exec_status, "detail": exec_detail, "lot": final_lot}
+
+    # ------------------------------------------------------------------
+    # FULL CROSS-AUDIT CYCLE (All 7 Agents)
+    # ------------------------------------------------------------------
+    def run_cycle(
+        self,
+        ohlc_map: dict[str, pd.DataFrame],
+        now_utc: datetime | None = None,
+        max_stale_hours: float | None = None,
+    ) -> dict[str, Any]:
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        cycle_id = ref_utc.strftime("%Y%m%dT%H%M%SZ")
+
+        # 0. Kiểm tra bảo vệ tài khoản đầu chu kỳ (HWM, lỗ ngày -2%, DD -15%)
+        guard_ok, guard_msg = self._enforce_cycle_account_guards(ref_utc)
+
+        # 1. Agent 1: Data & Macro Sentinel (ngưỡng stale riêng BTC vs T2–T6)
+        brief = self.run_agent1_data_audit(ohlc_map, now_utc=ref_utc, max_stale_hours=max_stale_hours)
+
+        # 2. Nếu STOP đang kích hoạt -> KHÔNG sinh thêm hàng loạt đề xuất rác, chỉ chạy Reconcile + Drift!
+        outcomes = []
+        proposals: list[dict[str, Any]] = []
+        if not self.stop_file.exists() and guard_ok:
+            code_signals, proposals = self.run_agent2_scan_proposals(ohlc_map, brief, now_utc=ref_utc)
+            for idx, prop in enumerate(proposals):
+                pfile = self.proposals_dir / f"{cycle_id}_{idx:02d}_{prop['ma']}.json"
+                atomic_write_text(pfile, json.dumps(prop, ensure_ascii=False, indent=2))
+
+            for pfile in sorted(self.proposals_dir.glob("*.json")):
+                self.approval.poll_stop()
+                res = self.process_proposal_file(
+                    pfile, code_reference_signals=code_signals, market_brief=brief, now_utc=ref_utc
+                )
+                outcomes.append({"file": pfile.name, **res})
+                pfile.replace(self.processed_dir / pfile.name)
+
+        # 4. Agent 4: Post-trade 3-way reconciliation
+        rec_report = reconciler.reconcile_post_trade_three_way(
+            log_path=self.flow_log,
+            mt5_adapter=self.mt5,
+            magic=int(self.nguong["magic"]),
+            stop_file=self.stop_file,
+        )
+
+        # 5. Agent 6: Drift & Secret Watchdog (quét cả logs/, reports/ và state/!)
+        xau_csv = self.root / "data" / "xauusd_d1_mt5.csv"
+        if not xau_csv.exists():
+            xau_csv = self.root / "data" / "xauusd_d1_paper.csv"
+        drift_rep = drift_monitor.evaluate_weekly_drift(
+            logs_dir=self.logs_dir,
+            band_config_path=self.config_dir / "dai-binh-thuong.json",
+            r_journal_csv=self.journal_dir / "r-lenh.csv",
+            xau_d1_csv=xau_csv,
+            stop_file=self.stop_file,
+            auto_stop_on_breach=True,
+            extra_secret_scan_dirs=[self.reports_dir, self.state_dir],
+        )
+
+        # 6. Agent 7: Cross-Audit Board Summary
+        acc = self.mt5.account_info()
+        summary = {
+            "cycle_id": cycle_id,
+            "timestamp_utc": ref_utc.isoformat(timespec="seconds"),
+            "timestamp_vn": ref_utc.astimezone(pre_trade_gates.ICT).strftime("%Y-%m-%d %H:%M:%S +07:00"),
+            "autonomy_level": self.nguong.get("muc", 1),
+            "account_guard_ok": guard_ok,
+            "account_guard_msg": guard_msg,
+            "stop_active": self.stop_file.exists(),
+            "account": {
+                "demo": getattr(acc, "trade_mode", -1) == self.mt5.ACCOUNT_TRADE_MODE_DEMO if acc else False,
+                "balance": getattr(acc, "balance", 0.0) if acc else 0.0,
+                "equity": getattr(acc, "equity", 0.0) if acc else 0.0,
+            },
+            "agent1_data_safe": brief["all_safe"],
+            "trad_market_open": brief["trad_market_open"],
+            "agent2_new_bar_proposals": len(proposals),
+            "outcomes": outcomes,
+            "agent4_reconcile_ok": rec_report.ok,
+            "agent6_drift_status": drift_rep.status,
+            "agent6_out_of_band": drift_rep.out_of_band,
+            "agent6_secret_leaks": len(drift_rep.secret_leaks),
+        }
+        atomic_write_text(self.reports_dir / "council_status.json", json.dumps(summary, ensure_ascii=False, indent=2))
+        self._write_board_brief(summary, drift_rep)
+        return summary
+
+    def _write_board_brief(self, summary: dict[str, Any], drift_rep: drift_monitor.DriftReport) -> None:
+        lines = [
+            f"# Báo cáo Hội đồng Đa-Agent (Zero-Trust Council) — {summary['timestamp_vn']}",
+            "",
+            f"- **Mức tự chủ hiện tại:** Mức {summary['autonomy_level']} (`{'DEMO SHADOW' if summary['autonomy_level'] <= 1 else 'DEMO HITL/AUTO'}`)",
+            f"- **Trạng thái Kill Switch (`STOP`):** `{'ĐANG KÍCH HOẠT' if summary['stop_active'] else 'AN TOÀN (OFF)'}`",
+            f"- **Tài khoản MT5 Demo:** Balance `${summary['account']['balance']:,.2f}` | Equity `${summary['account']['equity']:,.2f}`",
+            f"- **Lịch phiên T2–T6:** `{'ĐANG MỞ' if summary['trad_market_open'] else 'NGHỈ CUỐI TUẦN (chỉ chạy BTC 24/7)'}`",
+            f"- **Agent 1 (Data Sentinel):** `{'AN TOÀN' if summary['agent1_data_safe'] else 'CẢNH BÁO DỮ LIỆU'}`",
+            f"- **Agent 4 (3-Way Reconciler):** `{'KHỚP 100%' if summary['agent4_reconcile_ok'] else 'LỆCH — ĐÃ BẬT STOP'}`",
+            f"- **Agent 6 (Drift & Secret Watchdog):** `{drift_rep.status}` | Secret leaks: `{len(drift_rep.secret_leaks)}` | Ngoài dải: `{drift_rep.out_of_band or 'Không'}`",
+            "",
+            "## Kết quả chu kỳ gần nhất",
+        ]
+        if summary["outcomes"]:
+            for o in summary["outcomes"]:
+                lines.append(f"- `{o['file']}` → **{o.get('status')}** {o.get('reason', o.get('detail', ''))}")
+        else:
+            lines.append("- *(Không có nến đóng D1 mới chưa xử lý hoặc đang nghỉ phiên / STOP)*")
+        lines += [
+            "",
+            "---",
+            "1. **Điều gì sẽ chứng minh báo cáo này sai:** Dữ liệu giá đầu vào lệch giờ máy chủ so với UTC thực tế hoặc xuất hiện deal khớp trực tiếp trên MT5 không mang `magic` của hệ thống.",
+            "2. **3 rủi ro lớn nhất:** (a) Phí swap qua đêm & rollover CFD chưa trừ đủ trong giả lập paper; (b) Gap giá cuối tuần/tin đỏ xuyên qua mức SL máy chủ; (c) Tương quan giữa XAUUSD–USOIL–BTCUSD hội tụ về +1 trong khủng hoảng thanh khoản.",
+            "3. **Đây là phân tích, không phải lệnh.**",
+        ]
+        atomic_write_text(self.reports_dir / "council_brief.md", "\n".join(lines))

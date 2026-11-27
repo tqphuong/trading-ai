@@ -1,0 +1,398 @@
+"""Lớp kết nối MT5 Demo thật (Fail-Closed, chuẩn digits & filling_mode động) + Paper MT5 Simulator đa vị thế."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from .pre_trade_gates import atomic_write_text
+
+
+@dataclass
+class AccountInfo:
+    trade_mode: int
+    balance: float
+    equity: float
+    login: int = 9990001
+    currency: str = "USD"
+
+
+@dataclass
+class TerminalInfo:
+    path: str
+    connected: bool = True
+    trade_allowed: bool = True
+    tradeapi_disabled: bool = False
+
+
+@dataclass
+class SymbolInfo:
+    name: str
+    trade_contract_size: float
+    point: float
+    trade_tick_size: float
+    trade_tick_value_loss: float
+    digits: int = 2
+    volume_min: float = 0.01
+    volume_step: float = 0.01
+    trade_stops_level: int = 0
+    filling_mode: int = 7  # bitmask hỗ trợ FOK (1) | IOC (2) | RETURN (4)
+    trade_mode: int = 4    # SYMBOL_TRADE_MODE_FULL
+
+
+@dataclass
+class TickInfo:
+    bid: float
+    ask: float
+    time: int
+
+
+@dataclass
+class PositionInfo:
+    ticket: int
+    symbol: str
+    volume: float
+    price_open: float
+    sl: float
+    tp: float
+    magic: int
+    comment: str
+    type: int  # 0=BUY, 1=SELL
+
+
+@dataclass
+class DealInfo:
+    ticket: int
+    symbol: str
+    volume: float
+    price: float
+    magic: int
+    comment: str
+    time: int
+    profit: float = 0.0
+
+
+@dataclass
+class OrderResult:
+    retcode: int
+    comment: str = "Done"
+    order: int = 0
+    deal: int = 0
+    price: float = 0.0
+
+
+def normalize_price(price: float, info: Any) -> float:
+    """Làm tròn giá (price/sl/tp) đúng theo `digits` và bước `point` của broker MT5 để tránh 10015/10016."""
+    digits = int(getattr(info, "digits", 2) or 2)
+    point = float(getattr(info, "point", 0.0) or 0.0)
+    if point > 0:
+        snapped = round(price / point) * point
+        return round(snapped, digits)
+    return round(price, digits)
+
+
+def resolve_filling_mode(mt5_adapter: Any, info: Any, preferred: str = "RETURN") -> int:
+    """Chọn kiểu khớp (FOK/IOC/RETURN) theo bitmask `info.filling_mode` của broker (tránh lỗi 10030)."""
+    fok = getattr(mt5_adapter, "ORDER_FILLING_FOK", 0)
+    ioc = getattr(mt5_adapter, "ORDER_FILLING_IOC", 1)
+    ret = getattr(mt5_adapter, "ORDER_FILLING_RETURN", 2)
+    mask = int(getattr(info, "filling_mode", 0) or 0)
+
+    pref_map = {
+        "FOK": (1, fok),
+        "IOC": (2, ioc),
+        "RETURN": (4, ret),
+    }
+    p_upper = preferred.upper()
+    if p_upper in pref_map:
+        bit, mode_val = pref_map[p_upper]
+        if mask == 0 or (mask & bit):
+            return mode_val
+    # Fallback theo thứ tự hỗ trợ thật của sàn
+    if mask & 2:
+        return ioc
+    if mask & 1:
+        return fok
+    return ret
+
+
+class PaperMT5Adapter:
+    """Bộ giả lập MT5 Demo tất định (contract_size, digits, BID/ASK, magic, comment ai-<id>, server-side SL/TP đa mã)."""
+
+    ACCOUNT_TRADE_MODE_DEMO = 0
+    ACCOUNT_TRADE_MODE_REAL = 2
+    TRADE_ACTION_DEAL = 1
+    ORDER_TYPE_BUY = 0
+    ORDER_TYPE_SELL = 1
+    ORDER_TIME_GTC = 0
+    ORDER_FILLING_FOK = 0
+    ORDER_FILLING_IOC = 1
+    ORDER_FILLING_RETURN = 2
+    TRADE_RETCODE_DONE = 10009
+
+    def __init__(
+        self,
+        balance: float = 10_000.0,
+        terminal_path: str = r"C:\Program Files\MetaTrader 5",
+        state_file: Path | None = None,
+        is_demo: bool = True,
+    ) -> None:
+        self.terminal_path = terminal_path
+        self.state_file = state_file
+        self.account = AccountInfo(
+            trade_mode=self.ACCOUNT_TRADE_MODE_DEMO if is_demo else self.ACCOUNT_TRADE_MODE_REAL,
+            balance=balance,
+            equity=balance,
+        )
+        self.terminal = TerminalInfo(path=terminal_path, connected=True, trade_allowed=True)
+        self.symbols: dict[str, SymbolInfo] = {
+            "XAUUSD": SymbolInfo("XAUUSD", 100.0, 0.01, 0.01, 1.0, digits=2, trade_stops_level=10),
+            "USOIL": SymbolInfo("USOIL", 100.0, 0.01, 0.01, 1.0, digits=2, trade_stops_level=5),
+            "BTCUSD": SymbolInfo("BTCUSD", 1.0, 0.01, 0.01, 0.01, digits=2, trade_stops_level=50),
+            "GBPUSD": SymbolInfo("GBPUSD", 100000.0, 0.00001, 0.00001, 1.0, digits=5, trade_stops_level=10),
+            "EURUSD": SymbolInfo("EURUSD", 100000.0, 0.00001, 0.00001, 1.0, digits=5, trade_stops_level=10),
+        }
+        now_ts = int(time.time())
+        self.ticks: dict[str, TickInfo] = {
+            "XAUUSD": TickInfo(2650.00, 2650.30, now_ts),
+            "USOIL": TickInfo(70.00, 70.03, now_ts),
+            "BTCUSD": TickInfo(90000.00, 90025.00, now_ts),
+            "GBPUSD": TickInfo(1.27000, 1.27015, now_ts),
+            "EURUSD": TickInfo(1.08000, 1.08010, now_ts),
+        }
+        self._positions: list[PositionInfo] = []
+        self._deals: list[DealInfo] = []
+        self._next_ticket = 100001
+        self.order_send_calls = 0
+        self.fail_next_order_send_none = False
+        if self.state_file and self.state_file.exists():
+            self._load_state()
+
+    def initialize(self, path: str | None = None) -> bool:
+        return True
+
+    def shutdown(self) -> None:
+        self._save_state()
+
+    def last_error(self) -> tuple[int, str]:
+        return (0, "OK")
+
+    def account_info(self) -> AccountInfo:
+        return self.account
+
+    def terminal_info(self) -> TerminalInfo:
+        return self.terminal
+
+    def symbol_select(self, symbol: str, enable: bool = True) -> bool:
+        return symbol in self.symbols
+
+    def symbol_info(self, symbol: str) -> SymbolInfo | None:
+        return self.symbols.get(symbol)
+
+    def symbol_info_tick(self, symbol: str) -> TickInfo | None:
+        return self.ticks.get(symbol)
+
+    def set_tick(self, symbol: str, bid: float, ask: float) -> None:
+        self.ticks[symbol] = TickInfo(bid=bid, ask=ask, time=int(time.time()))
+        self._update_mtm_and_server_stops(symbol, bid, ask)
+
+    def positions_get(self) -> list[PositionInfo] | None:
+        return list(self._positions)
+
+    def history_deals_get(self, date_from: int, date_to: int) -> list[DealInfo] | None:
+        return [d for d in self._deals if date_from <= d.time <= date_to]
+
+    def order_check(self, request: dict[str, Any]) -> OrderResult:
+        if request.get("symbol") not in self.symbols:
+            return OrderResult(retcode=10013, comment="Unknown symbol")
+        if float(request.get("volume", 0)) < self.symbols[request["symbol"]].volume_min:
+            return OrderResult(retcode=10014, comment="Invalid volume")
+        return OrderResult(retcode=0, comment="Done")
+
+    def order_send(self, request: dict[str, Any]) -> OrderResult | None:
+        self.order_send_calls += 1
+        if self.fail_next_order_send_none:
+            return None
+        sym = request["symbol"]
+        tick = self.ticks[sym]
+        is_buy = request["type"] == self.ORDER_TYPE_BUY
+        fill_price = tick.ask if is_buy else tick.bid
+        ticket = self._next_ticket
+        self._next_ticket += 1
+        pos = PositionInfo(
+            ticket=ticket,
+            symbol=sym,
+            volume=float(request["volume"]),
+            price_open=fill_price,
+            sl=float(request["sl"]),
+            tp=float(request["tp"]),
+            magic=int(request["magic"]),
+            comment=str(request.get("comment", "")),
+            type=request["type"],
+        )
+        self._positions.append(pos)
+        deal = DealInfo(
+            ticket=ticket + 500000,
+            symbol=sym,
+            volume=pos.volume,
+            price=fill_price,
+            magic=pos.magic,
+            comment=pos.comment,
+            time=int(time.time()),
+        )
+        self._deals.append(deal)
+        self._save_state()
+        return OrderResult(retcode=self.TRADE_RETCODE_DONE, comment="Done", order=ticket, deal=deal.ticket, price=fill_price)
+
+    def _update_mtm_and_server_stops(self, updated_symbol: str, bid: float, ask: float) -> None:
+        still_open: list[PositionInfo] = []
+        floating = 0.0
+        for p in self._positions:
+            info = self.symbols[p.symbol]
+            t_cur = self.ticks.get(p.symbol)
+            cur_bid = bid if p.symbol == updated_symbol else (t_cur.bid if t_cur else p.price_open)
+            cur_ask = ask if p.symbol == updated_symbol else (t_cur.ask if t_cur else p.price_open)
+            if p.symbol == updated_symbol:
+                if p.type == self.ORDER_TYPE_BUY and (cur_bid <= p.sl or cur_bid >= p.tp):
+                    close_px = p.sl if cur_bid <= p.sl else p.tp
+                    pnl = (close_px - p.price_open) * p.volume * info.trade_contract_size
+                    self.account.balance = round(self.account.balance + pnl, 2)
+                    self._deals.append(
+                        DealInfo(self._next_ticket, p.symbol, p.volume, close_px, p.magic, p.comment + "-close", int(time.time()), round(pnl, 2))
+                    )
+                    self._next_ticket += 1
+                    continue
+                if p.type == self.ORDER_TYPE_SELL and (cur_ask >= p.sl or cur_ask <= p.tp):
+                    close_px = p.sl if cur_ask >= p.sl else p.tp
+                    pnl = (p.price_open - close_px) * p.volume * info.trade_contract_size
+                    self.account.balance = round(self.account.balance + pnl, 2)
+                    self._deals.append(
+                        DealInfo(self._next_ticket, p.symbol, p.volume, close_px, p.magic, p.comment + "-close", int(time.time()), round(pnl, 2))
+                    )
+                    self._next_ticket += 1
+                    continue
+            # Cộng lãi/lỗ thả nổi của MỌI vị thế đang mở (kể cả các mã khác updated_symbol)
+            if p.type == self.ORDER_TYPE_BUY:
+                floating += (cur_bid - p.price_open) * p.volume * info.trade_contract_size
+            else:
+                floating += (p.price_open - cur_ask) * p.volume * info.trade_contract_size
+            still_open.append(p)
+        self._positions = still_open
+        self.account.equity = round(self.account.balance + floating, 2)
+
+    def _save_state(self) -> None:
+        if not self.state_file:
+            return
+        payload = {
+            "account": asdict(self.account),
+            "positions": [asdict(p) for p in self._positions],
+            "deals": [asdict(d) for d in self._deals[-500:]],
+            "next_ticket": self._next_ticket,
+        }
+        atomic_write_text(self.state_file, json.dumps(payload, ensure_ascii=False, indent=2))
+
+    def _load_state(self) -> None:
+        try:
+            d = json.loads(self.state_file.read_text(encoding="utf-8"))
+            self.account = AccountInfo(**d["account"])
+            self._positions = [PositionInfo(**p) for p in d.get("positions", [])]
+            self._deals = [DealInfo(**x) for x in d.get("deals", [])]
+            self._next_ticket = int(d.get("next_ticket", 100001))
+        except Exception:
+            pass
+
+
+class LiveMT5Adapter:
+    """Adapter nối trực tiếp MetaTrader5 Windows (KHÓA CỨNG chế độ DEMO theo Hiến pháp Trade Lab)."""
+
+    def __init__(self, expected_terminal_dir: str | None = None) -> None:
+        import MetaTrader5 as mt5
+
+        self._mt5 = mt5
+        self.expected_terminal_dir = expected_terminal_dir
+        self.ACCOUNT_TRADE_MODE_DEMO = mt5.ACCOUNT_TRADE_MODE_DEMO
+        self.TRADE_ACTION_DEAL = mt5.TRADE_ACTION_DEAL
+        self.ORDER_TYPE_BUY = mt5.ORDER_TYPE_BUY
+        self.ORDER_TYPE_SELL = mt5.ORDER_TYPE_SELL
+        self.ORDER_TIME_GTC = mt5.ORDER_TIME_GTC
+        self.ORDER_FILLING_FOK = mt5.ORDER_FILLING_FOK
+        self.ORDER_FILLING_IOC = mt5.ORDER_FILLING_IOC
+        self.ORDER_FILLING_RETURN = mt5.ORDER_FILLING_RETURN
+        self.TRADE_RETCODE_DONE = mt5.TRADE_RETCODE_DONE
+
+    def initialize(self, path: str | None = None) -> bool:
+        p = (path or os.environ.get("TL_MT5_PATH", "")).strip('"')
+        ok = self._mt5.initialize(p) if p else self._mt5.initialize()
+        if not ok:
+            return False
+        acc = self._mt5.account_info()
+        if acc is None or acc.trade_mode != self._mt5.ACCOUNT_TRADE_MODE_DEMO:
+            self._mt5.shutdown()
+            raise RuntimeError("FAIL-CLOSED: Từ chối kết nối — KHÔNG phải tài khoản MT5 DEMO!")
+        if self.expected_terminal_dir:
+            term = self._mt5.terminal_info()
+            if term is None or Path(term.path).resolve() != Path(self.expected_terminal_dir).resolve():
+                self._mt5.shutdown()
+                raise RuntimeError("FAIL-CLOSED: Đang nối sai thư mục Terminal MT5 Demo!")
+        return True
+
+    def shutdown(self) -> None:
+        self._mt5.shutdown()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._mt5, name)
+
+
+def send_demo_order_once(
+    mt5_adapter: Any,
+    broker_symbol: str,
+    action: str,
+    lot: float,
+    sl: float,
+    tp: float,
+    proposal_id: str,
+    config: dict[str, Any],
+) -> tuple[str, str]:
+    """Đường gửi lệnh DUY NHẤT (phòng vệ chiều sâu: tự xác minh DEMO + chuẩn hóa digits + chọn filling_mode động + gửi 1 lần)."""
+    acc = mt5_adapter.account_info()
+    if acc is None or getattr(acc, "trade_mode", None) != mt5_adapter.ACCOUNT_TRADE_MODE_DEMO:
+        return "TU_CHOI", "FAIL-CLOSED: Tài khoản không phải MT5 DEMO ngay tại tầng gửi lệnh"
+
+    info = mt5_adapter.symbol_info(broker_symbol)
+    tick = mt5_adapter.symbol_info_tick(broker_symbol)
+    if info is None or tick is None:
+        return "TU_CHOI", f"không đọc được symbol_info hoặc tick {broker_symbol}"
+
+    is_buy = action == "MUA"
+    raw_price = float(tick.ask if is_buy else tick.bid)
+    filling = resolve_filling_mode(mt5_adapter, info, preferred=str(config.get("kieu_khop", "RETURN")))
+
+    request = {
+        "action": mt5_adapter.TRADE_ACTION_DEAL,
+        "symbol": broker_symbol,
+        "volume": float(lot),
+        "type": mt5_adapter.ORDER_TYPE_BUY if is_buy else mt5_adapter.ORDER_TYPE_SELL,
+        "price": normalize_price(raw_price, info),
+        "sl": normalize_price(float(sl), info),
+        "tp": normalize_price(float(tp), info),
+        "deviation": int(config.get("deviation_point", 20)),
+        "magic": int(config["magic"]),
+        "comment": f"ai-{proposal_id}",
+        "type_time": mt5_adapter.ORDER_TIME_GTC,
+        "type_filling": filling,
+    }
+
+    chk = mt5_adapter.order_check(request)
+    if chk is None or getattr(chk, "retcode", -1) != 0:
+        return "TU_CHOI", f"order_check fail: {getattr(chk, 'retcode', None)} {getattr(chk, 'comment', '')}"
+
+    res = mt5_adapter.order_send(request)
+    if res is None:
+        return "KHONG_RO", f"order_send trả None (mất kết nối/timeout): {mt5_adapter.last_error()}"
+
+    if getattr(res, "retcode", None) == mt5_adapter.TRADE_RETCODE_DONE:
+        return "DA_KHOP", f"order={getattr(res, 'order', 0)} deal={getattr(res, 'deal', 0)} price={getattr(res, 'price', 0)}"
+    return "TU_CHOI", f"retcode={getattr(res, 'retcode', None)} {getattr(res, 'comment', '')}"

@@ -1,0 +1,23 @@
+# Python & virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Secrets — NEVER commit
+.env
+.env.*
+!.env.example
+
+# Runtime state, logs & raw market data
+logs/
+state/
+de_xuat/
+reports/
+journal/
+data/raw/
+data/*.csv
+data/*.parquet
+STOP
+*.lock

@@ -1,0 +1,71 @@
+{
+  "muc": 2,
+  "magic": 26112701,
+  "thu_muc_terminal_demo": "C:\\Program Files\\Exness JO MT5 Terminal",
+  "ten_ma_broker": {
+    "XAUUSD": "XAUUSDm",
+    "USOIL": "USOILm",
+    "BTCUSD": "BTCUSDm",
+    "GBPUSD": "GBPUSDm",
+    "EURUSD": "EURUSDm",
+    "USDJPY": "USDJPYm",
+    "USDCHF": "USDCHFm",
+    "AUDUSD": "AUDUSDm",
+    "USDCAD": "USDCADm"
+  },
+  "contract_size_fallback": {
+    "XAUUSD": 100.0,
+    "BTCUSD": 1.0,
+    "GBPUSD": 100000.0,
+    "EURUSD": 100000.0,
+    "USDJPY": 100000.0,
+    "USDCHF": 100000.0,
+    "AUDUSD": 100000.0,
+    "USDCAD": 100000.0
+  },
+  "require_live_contract_size": ["USOIL"],
+  "tran_lot": {
+    "XAUUSD": 0.10,
+    "USOIL": 0.50,
+    "BTCUSD": 0.05,
+    "GBPUSD": 0.20,
+    "EURUSD": 0.20,
+    "USDJPY": 0.20,
+    "USDCHF": 0.20,
+    "AUDUSD": 0.20,
+    "USDCAD": 0.20
+  },
+  "tran_spread_gia": {
+    "XAUUSD": 0.60,
+    "USOIL": 0.06,
+    "BTCUSD": 80.0,
+    "GBPUSD": 0.00030,
+    "EURUSD": 0.00020,
+    "USDJPY": 0.030,
+    "USDCHF": 0.00030,
+    "AUDUSD": 0.00025,
+    "USDCAD": 0.00030
+  },
+  "lech_gia_toi_da": {
+    "XAUUSD": 3.0,
+    "USOIL": 0.30,
+    "BTCUSD": 250.0,
+    "GBPUSD": 0.0010,
+    "EURUSD": 0.0008,
+    "USDJPY": 0.15,
+    "USDCHF": 0.0010,
+    "AUDUSD": 0.0008,
+    "USDCAD": 0.0010
+  },
+  "so_vi_the_toi_da": 3,
+  "tran_lo_ngay_phan_tram": 2.0,
+  "tran_lenh_moi_ngay": 3,
+  "rui_ro_toi_da_moi_lenh_phan_tram": 1.0,
+  "han_duyet_phut": 10,
+  "tuoi_de_xuat_toi_da_phut": 30,
+  "deviation_point": 20,
+  "kieu_khop": "IOC",
+  "loi_lien_tiep_toi_da": 3,
+  "khung_gian_spread_vn": [["04:00", "06:00"]],
+  "khung_tranh_tin_ict": []
+}

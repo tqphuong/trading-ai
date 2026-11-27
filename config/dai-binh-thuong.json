@@ -1,0 +1,16 @@
+{
+  "lap_ngay": "2026-11-27",
+  "nguon": "Khởi tạo chuẩn Shadow Mode TCU — khóa lại sau 2 tuần chạy Shadow thật",
+  "mo_hinh": "deterministic-council-v1",
+  "prompt": "council-spec-v1#initial",
+  "dai": {
+    "khong_quyet_dinh": [0, 5],
+    "vi_pham_schema": [0, 0],
+    "ti_le_bi_chan": [0.0, 0.25],
+    "do_dai_ly_do_tb": [30, 260],
+    "tre_mo_hinh_p50_giay": [0.0, 12.0],
+    "chi_phi_usd": [0.0, 6.0],
+    "atr_so_trung_vi": [0.5, 2.0],
+    "dong_loi": [0, 0]
+  }
+}
