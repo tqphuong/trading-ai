@@ -362,3 +362,33 @@ def test_audit_stop_reason_dedup_and_mt5_ensure_connected(tmp_path):
     # Gọi lần 2 khi đã nối ổn -> không re-initialize thừa
     assert adapter.ensure_connected() is True
     assert adapter._mt5.reinit_calls == 1
+
+
+def test_audit_fx_cross_and_global_index_multi_currency_sizing():
+    from core import sizing
+
+    # 1. EURJPY (quote=JPY): entry=174.46, SL=172.96 (1.50 JPY), tick=0.001/0.62675 USD -> ~0.05 lot
+    lot_ej, risk_ej = sizing.calc_dual_conservative_lot(
+        equity_usd=5_000.0, risk_pct=0.01, entry_live=174.46, stop=172.96,
+        contract_size=100_000.0, tick_size=0.001, tick_value_loss=0.62675,
+        max_lot_cap=0.20, quote_to_usd=0.62675 / 100.0,
+    )
+    assert lot_ej == 0.05
+    assert 45.0 <= risk_ej <= 50.0
+
+    # 2. JP225 (Nikkei 225, quote=JPY, cs=1, vmin=3.0): entry=58896, SL=58016 (880 pts), tick=0.1/0.00063 -> ~9.0 lot
+    lot_jp, risk_jp = sizing.calc_dual_conservative_lot(
+        equity_usd=5_000.0, risk_pct=0.01, entry_live=58896.0, stop=58016.0,
+        contract_size=1.0, tick_size=0.1, tick_value_loss=0.00063,
+        max_lot_cap=25.0, volume_step=0.01, volume_min=3.0, quote_to_usd=0.00063 / 0.1,
+    )
+    assert lot_jp >= 3.0 and risk_jp <= 50.0
+
+    # 3. DE30 (DAX, quote=EUR, cs=1, vmin=0.07): entry=25498, SL=25198 (300 pts), tick=0.1/0.10935 -> 0.15 lot
+    lot_de, risk_de = sizing.calc_dual_conservative_lot(
+        equity_usd=5_000.0, risk_pct=0.01, entry_live=25498.0, stop=25198.0,
+        contract_size=1.0, tick_size=0.1, tick_value_loss=0.10935,
+        max_lot_cap=1.0, volume_step=0.01, volume_min=0.07, quote_to_usd=0.10935 / 0.1,
+    )
+    assert lot_de == 0.15
+    assert 45.0 <= risk_de <= 50.0

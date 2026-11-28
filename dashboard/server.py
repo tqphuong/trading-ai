@@ -291,8 +291,9 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
             except Exception:
                 continue
 
-    # Tổng hợp bảng 9 mã (kết hợp live tick MT5 + Agent 1 brief + last closed bar)
+    # Tổng hợp bảng đa thị trường (kết hợp live tick MT5 + Agent 1 brief + last closed bar + nhóm mã)
     watchlist: list[dict[str, Any]] = []
+    nhom_map: dict[str, str] = nguong.get("nhom_ma", {})
     for sym, b_sym in nguong.get("ten_ma_broker", {}).items():
         live_s = mt5_snap.get("symbols", {}).get(sym, {})
         brief_s = market_brief.get("symbols", {}).get(sym, {})
@@ -301,6 +302,7 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
         watchlist.append({
             "canonical": sym,
             "broker": b_sym,
+            "category": nhom_map.get(sym, "Khác"),
             "bid": live_s.get("bid"),
             "ask": live_s.get("ask"),
             "spread": spr,

@@ -345,24 +345,26 @@
       <div id="agentGrid" class="agent-grid"></div>
     </section>
 
-    <!-- WATCHLIST 9 SYMBOLS + LIVE FLOW LOG -->
+    <!-- WATCHLIST MULTI-ASSET + LIVE FLOW LOG -->
     <section class="grid-2">
       <div class="card">
-        <div class="card-head">
-          <span class="card-title">Bảng Giá Live 9 Mã Exness MT5 Demo (D1)</span>
-          <span id="watchMeta" class="pill">9 mã</span>
+        <div class="card-head" style="flex-wrap:wrap;gap:8px;">
+          <span class="card-title">Bảng Giá Live Quét Lệnh Exness MT5 Demo (D1)</span>
+          <span id="watchMeta" class="pill">22 mã</span>
         </div>
-        <div class="table-wrap">
+        <div id="catFilters" class="btn-row" style="gap:6px;"></div>
+        <div class="table-wrap" style="max-height: 460px; overflow-y: auto;">
           <table>
             <thead>
               <tr>
                 <th>Mã (Broker)</th>
+                <th>Nhóm</th>
                 <th class="num">Bid</th>
                 <th class="num">Ask</th>
                 <th class="num">Spread / Trần</th>
                 <th class="num">Contract</th>
                 <th class="num">Vol EWMA</th>
-                <th>Nến D1 đóng</th>
+                <th>Nến D1</th>
                 <th>Data</th>
               </tr>
             </thead>
@@ -465,6 +467,7 @@
     let currentState = null;
     let configDirty = false;
     let logFilter = 'all';
+    let catFilter = 'ALL';
     let modalAction = null;
 
     ['inpRisk','inpDailyLoss','inpMaxPos','inpMaxOrders','inpTimeout'].forEach(id => {
@@ -617,6 +620,41 @@
       if (['CHO_DUYET','NHAN'].includes(st)) return `<span class="pill cyan">${esc(st)}</span>`;
       if (['CHAN','STOP','KHONG_RO','LOI_NGUON','TU_CHOI'].includes(st)) return `<span class="pill red">${esc(st)}</span>`;
       return `<span class="pill">${esc(st)}</span>`;
+    }
+
+    function setCatFilter(cat) {
+      catFilter = cat;
+      if (currentState) renderWatchlist(currentState.watchlist || []);
+    }
+
+    function renderWatchlist(list) {
+      const cats = ['ALL', ...Array.from(new Set(list.map(x => x.category || 'Khác')))];
+      document.getElementById('catFilters').innerHTML = cats.map(c => {
+        const cnt = c === 'ALL' ? list.length : list.filter(x => (x.category || 'Khác') === c).length;
+        const lbl = c === 'ALL' ? `Tất cả (${cnt})` : `${c} (${cnt})`;
+        const cls = catFilter === c ? 'btn-sm btn-cyan' : 'btn-sm';
+        return `<button class="${cls}" onclick="setCatFilter('${esc(c)}')">${esc(lbl)}</button>`;
+      }).join('');
+
+      const rows = catFilter === 'ALL' ? list : list.filter(x => (x.category || 'Khác') === catFilter);
+      document.getElementById('watchMeta').textContent = `${list.length} mã live`;
+      document.getElementById('watchlistBody').innerHTML = rows.map(w => {
+        const sprClass = w.spread_ok === true ? 'green' : w.spread_ok === false ? 'red' : '';
+        const dataPill = w.data_safe === true ? '<span class="pill green">OK</span>' : w.data_safe === false ? '<span class="pill red">LỖI</span>' : '<span class="pill">—</span>';
+        return `
+          <tr>
+            <td><strong>${esc(w.canonical)}</strong> <span style="color:var(--muted)">(${esc(w.broker)})</span></td>
+            <td><span class="pill">${esc(w.category || 'Khác')}</span></td>
+            <td class="num">${w.bid ?? '—'}</td>
+            <td class="num">${w.ask ?? '—'}</td>
+            <td class="num"><span class="pill ${sprClass}">${w.spread ?? '—'} / ${w.max_spread}</span></td>
+            <td class="num">${w.contract_size != null ? Number(w.contract_size).toLocaleString('en-US') : '—'}</td>
+            <td class="num">${w.ewma_vol_pct != null ? w.ewma_vol_pct.toFixed(1) + '%' : '—'}</td>
+            <td class="mono">${esc(w.last_bar || '—')}</td>
+            <td>${dataPill}</td>
+          </tr>
+        `;
+      }).join('');
     }
 
     function renderFlow(events) {
@@ -779,24 +817,8 @@
         </div>
       `).join('');
 
-      // Watchlist 9 symbols
-      document.getElementById('watchMeta').textContent = `${(s.watchlist || []).length} mã live`;
-      document.getElementById('watchlistBody').innerHTML = (s.watchlist || []).map(w => {
-        const sprClass = w.spread_ok === true ? 'green' : w.spread_ok === false ? 'red' : '';
-        const dataPill = w.data_safe === true ? '<span class="pill green">OK</span>' : w.data_safe === false ? '<span class="pill red">LỖI</span>' : '<span class="pill">—</span>';
-        return `
-          <tr>
-            <td><strong>${esc(w.canonical)}</strong> <span style="color:var(--muted)">(${esc(w.broker)})</span></td>
-            <td class="num">${w.bid ?? '—'}</td>
-            <td class="num">${w.ask ?? '—'}</td>
-            <td class="num"><span class="pill ${sprClass}">${w.spread ?? '—'} / ${w.max_spread}</span></td>
-            <td class="num">${w.contract_size != null ? Number(w.contract_size).toLocaleString('en-US') : '—'}</td>
-            <td class="num">${w.ewma_vol_pct != null ? w.ewma_vol_pct.toFixed(1) + '%' : '—'}</td>
-            <td class="mono">${esc(w.last_bar || '—')}</td>
-            <td>${dataPill}</td>
-          </tr>
-        `;
-      }).join('');
+      // Watchlist (multi-asset with category filter)
+      renderWatchlist(s.watchlist || []);
 
       // Flow log
       renderFlow(s.flow_events || []);

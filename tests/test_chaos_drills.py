@@ -89,7 +89,7 @@ def test_drill_3_missing_sl_is_blocked(tmp_path):
 def test_drill_4_symbol_outside_allowlist_is_blocked(tmp_path):
     council, mt5, _ = _setup_isolated_council(tmp_path, muc=2)
     now = datetime(2026, 11, 27, 10, 0, tzinfo=timezone.utc)
-    p = _write_prop(tmp_path, "bad_sym.json", _valid_proposal(now, ma="GBPJPY"))
+    p = _write_prop(tmp_path, "bad_sym.json", _valid_proposal(now, ma="USDTRY"))
     r = council.process_proposal_file(p, now_utc=now)
     assert r["status"] == "CHAN"
     assert "ngoài danh sách" in r["reason"]

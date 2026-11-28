@@ -21,7 +21,11 @@
     "min_sl_to_expected_move_ratio": 0.25
   },
   "factor_clusters": {
-    "USD_EXPOSURE": ["XAUUSD", "EURUSD", "GBPUSD", "AUDUSD", "USDJPY", "USDCHF", "USDCAD"],
+    "USD_EXPOSURE": ["XAUUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD"],
+    "JPY_CROSSES": ["USDJPY", "EURJPY", "GBPJPY", "AUDJPY", "JP225"],
+    "EUR_GBP_EXPOSURE": ["EURUSD", "GBPUSD", "EURGBP", "EURJPY", "GBPJPY", "EURAUD", "DE30", "UK100"],
+    "EQUITY_US": ["US500", "USTEC", "US30"],
+    "EQUITY_EU_ASIA": ["DE30", "UK100", "JP225", "HK50"],
     "ENERGY_MACRO": ["USOIL"],
     "CRYPTO_LIQUIDITY": ["BTCUSD"]
   },

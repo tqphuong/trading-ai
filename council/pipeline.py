@@ -416,13 +416,11 @@ class ZeroTrustCouncil:
             t_vl = float(getattr(s_info, "trade_tick_value_loss", 0.0) or 0.0)
             if t_sz > 0 and t_vl > 0:
                 r_usd = (abs(float(p.price_open) - float(p.sl)) / t_sz) * t_vl * float(p.volume)
+                q2u = t_vl / (t_sz * cs)
             else:
                 r_usd = abs(float(p.price_open) - float(p.sl)) * float(p.volume) * cs
-            cur_base = str(getattr(s_info, "currency_base", "") or "").upper()
-            if cur_base == "USD" or canonical_sym.upper().startswith("USD"):
-                notional_usd = float(p.volume) * cs
-            else:
-                notional_usd = float(p.price_open) * float(p.volume) * cs
+                q2u = 1.0
+            notional_usd = float(p.price_open) * float(p.volume) * cs * q2u
             open_pos_dicts.append({
                 "symbol": canonical_sym,
                 "risk_pct": r_usd / max(float(acc.equity), 1.0),
