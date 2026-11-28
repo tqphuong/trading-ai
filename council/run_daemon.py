@@ -181,14 +181,33 @@ def _load_market_feeds(
 
 
 def _run_startup_agent3_audit(root: Path) -> dict:
-    """Agent 3 chạy kiểm toán 7 Cổng Hủy Diệt lúc khởi động để xác minh động cơ & chiến lược TSMOM + VolTarget."""
-    px = data_audit.simulate_tcu_prices(days=1000, seed=42, symbols=["XAUUSD", "USOIL", "BTCUSD"])
+    """Agent 3 chạy kiểm toán 7 Cổng Hủy Diệt lúc khởi động — ƯU TIÊN DỮ LIỆU THẬT 8 NĂM EXNESS!"""
+    data_dir = root / "data"
+    real_cols: dict[str, pd.Series] = {}
+    for sym in ("XAUUSD", "BTCUSD", "GBPUSD"):
+        p = data_dir / f"{sym.lower()}_d1_exness_8y.csv"
+        if p.exists():
+            try:
+                df_r = data_audit.load_mt5_csv(p)
+                if len(df_r) >= 800:
+                    real_cols[sym] = df_r["close"]
+            except Exception:
+                pass
+    if len(real_cols) == 3:
+        px = pd.DataFrame(real_cols).ffill().dropna()
+        data_source = f"EXNESS_REAL_8Y ({len(px)} bars: {str(px.index[0])[:10]} -> {str(px.index[-1])[:10]})"
+        min_wf = 0.25
+    else:
+        px = data_audit.simulate_tcu_prices(days=1000, seed=42, symbols=["XAUUSD", "USOIL", "BTCUSD"])
+        data_source = "SIMULATED_FALLBACK"
+        min_wf = -0.20
+
     verdict = auditor_agent3.audit_portfolio_strategy(
         strategy_name="qm02_tsmom_invvol_voltarget",
         weight_fn=strat.qm02_tsmom_invvol_voltarget,
         prices=px,
         param_grid={"lookback": [90, 120, 180], "vol_window": [30, 60]},
-        kills_it_min_wf_sharpe=-0.20,
+        kills_it_min_wf_sharpe=min_wf,
         cost_bps_1x=15.0,
         swap_bps_per_day=0.5,
         trials_m=6,
@@ -198,6 +217,7 @@ def _run_startup_agent3_audit(root: Path) -> dict:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "strategy_name": verdict.strategy_name,
+        "data_source": data_source,
         "code_sha256": verdict.code_sha256,
         "audited_at_utc": verdict.audited_at_utc,
         "verdict": verdict.verdict,
@@ -321,7 +341,22 @@ def main() -> None:
                 )
             if args.once:
                 break
-            time.sleep(max(10, args.interval))
+            # Ngủ tiết kiệm CPU; nhưng nếu đang có kèo chờ /duyet trên Telegram thì poll nhanh mỗi 5 giây!
+            sleep_total = max(10, args.interval)
+            slept = 0
+            while slept < sleep_total:
+                step = 5 if council.has_pending_approvals() else min(30, sleep_total - slept)
+                time.sleep(step)
+                slept += step
+                if council.has_pending_approvals():
+                    try:
+                        if is_live_mt5 and hasattr(mt5_adapter, "ensure_connected"):
+                            mt5_adapter.ensure_connected()
+                        p_res = council.process_pending_approvals(now_utc=datetime.now(timezone.utc))
+                        if p_res:
+                            print(f"[TELEGRAM QUEUE] Đã xử lý {len(p_res)} lệnh duyệt song song: {p_res}", flush=True)
+                    except Exception as p_exc:
+                        print(f"[TELEGRAM QUEUE WARN] {type(p_exc).__name__}", flush=True)
     except KeyboardInterrupt:
         print("[COUNCIL] Dừng an toàn theo tín hiệu KeyboardInterrupt.")
     finally:

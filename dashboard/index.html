@@ -359,10 +359,10 @@
               <tr>
                 <th>Mã (Broker)</th>
                 <th>Nhóm</th>
+                <th>Kiểm toán 8Y</th>
                 <th class="num">Bid</th>
                 <th class="num">Ask</th>
                 <th class="num">Spread / Trần</th>
-                <th class="num">Contract</th>
                 <th class="num">Vol EWMA</th>
                 <th>Nến D1</th>
                 <th>Data</th>
@@ -414,7 +414,7 @@
                 <th class="num">Lot</th>
                 <th class="num">Entry / Live</th>
                 <th class="num">SL / TP</th>
-                <th class="num">Rủi ro $</th>
+                <th>Quản lý (R)</th>
                 <th class="num">PnL $</th>
               </tr>
             </thead>
@@ -641,14 +641,17 @@
       document.getElementById('watchlistBody').innerHTML = rows.map(w => {
         const sprClass = w.spread_ok === true ? 'green' : w.spread_ok === false ? 'red' : '';
         const dataPill = w.data_safe === true ? '<span class="pill green">OK</span>' : w.data_safe === false ? '<span class="pill red">LỖI</span>' : '<span class="pill">—</span>';
+        const auditPill = w.audit_approved
+          ? `<span class="pill green">BẬT · ${esc(w.audit_exit || 'be_2r')} (PF ${w.audit_pf ?? '—'})</span>`
+          : `<span class="pill amber">KHÓA AUDIT</span>`;
         return `
           <tr>
             <td><strong>${esc(w.canonical)}</strong> <span style="color:var(--muted)">(${esc(w.broker)})</span></td>
             <td><span class="pill">${esc(w.category || 'Khác')}</span></td>
+            <td>${auditPill}</td>
             <td class="num">${w.bid ?? '—'}</td>
             <td class="num">${w.ask ?? '—'}</td>
             <td class="num"><span class="pill ${sprClass}">${w.spread ?? '—'} / ${w.max_spread}</span></td>
-            <td class="num">${w.contract_size != null ? Number(w.contract_size).toLocaleString('en-US') : '—'}</td>
             <td class="num">${w.ewma_vol_pct != null ? w.ewma_vol_pct.toFixed(1) + '%' : '—'}</td>
             <td class="mono">${esc(w.last_bar || '—')}</td>
             <td>${dataPill}</td>
@@ -830,7 +833,12 @@
       if (!pos.length) {
         posBody.innerHTML = '<tr><td colspan="8" style="color:var(--muted);text-align:center;padding:18px;">Hiện không có vị thế nào đang mở trên MT5 Demo.</td></tr>';
       } else {
-        posBody.innerHTML = pos.map(p => `
+        posBody.innerHTML = pos.map(p => {
+          const rTxt = p.r_current != null ? `${p.r_current >= 0 ? '+' : ''}${Number(p.r_current).toFixed(2)}R` : fmtUsd(p.risk_usd);
+          const pmBadge = p.be_done
+            ? `<span class="pill green">${rTxt} · BE/TRAIL</span>`
+            : `<span class="pill cyan">${rTxt} · ${esc(p.exit_mode || 'be_2r')}</span>`;
+          return `
           <tr>
             <td class="mono">${p.ticket}</td>
             <td><strong>${esc(p.symbol)}</strong>${p.is_council ? '' : ' <span class="pill amber">Tay</span>'}</td>
@@ -838,10 +846,10 @@
             <td class="num">${p.volume}</td>
             <td class="num">${p.price_open} / ${p.price_current}</td>
             <td class="num">${p.sl} / ${p.tp}</td>
-            <td class="num">${fmtUsd(p.risk_usd)}</td>
+            <td>${pmBadge}</td>
             <td class="num ${p.profit >= 0 ? 'pos' : 'neg'}">${(p.profit >= 0 ? '+' : '') + fmtUsd(p.profit)}</td>
           </tr>
-        `).join('');
+        `}).join('');
       }
 
       // Deals 7d

@@ -1,0 +1,310 @@
+{
+  "generated_from": "Exness MT5 Demo 8-year real D1 history (2018-2026) with live spread + swap + IS/OOS validation",
+  "criteria": "n>=18, total_r>=3.0, PF>=1.15, exp_2x>0, IS_R>0 AND OOS_R>0",
+  "symbols_meta": {
+    "XAUUSD": {
+      "broker": "XAUUSDm",
+      "bars": 2600,
+      "from": "2018-07-16",
+      "to": "2026-11-26",
+      "spread_used": 0.199,
+      "swap_long": -445.5,
+      "swap_short": 0.0
+    },
+    "USOIL": {
+      "broker": "USOILm",
+      "bars": 2423,
+      "from": "2019-01-21",
+      "to": "2026-11-26",
+      "spread_used": 0.014,
+      "swap_long": 0.0,
+      "swap_short": -69.8
+    },
+    "BTCUSD": {
+      "broker": "BTCUSDm",
+      "bars": 2600,
+      "from": "2019-10-16",
+      "to": "2026-11-27",
+      "spread_used": 6.4,
+      "swap_long": -1352.4,
+      "swap_short": 0.0
+    },
+    "EURUSD": {
+      "broker": "EURUSDm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00015,
+      "swap_long": -5.6,
+      "swap_short": 0.0
+    },
+    "GBPUSD": {
+      "broker": "GBPUSDm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00021,
+      "swap_long": -1.4,
+      "swap_short": -1.3
+    },
+    "USDJPY": {
+      "broker": "USDJPYm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.021,
+      "swap_long": 0.0,
+      "swap_short": -14.0
+    },
+    "USDCHF": {
+      "broker": "USDCHFm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00024,
+      "swap_long": 0.0,
+      "swap_short": -10.7
+    },
+    "AUDUSD": {
+      "broker": "AUDUSDm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00018,
+      "swap_long": 0.0,
+      "swap_short": -1.9
+    },
+    "USDCAD": {
+      "broker": "USDCADm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00027,
+      "swap_long": 0.0,
+      "swap_short": -7.9
+    },
+    "NZDUSD": {
+      "broker": "NZDUSDm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00027,
+      "swap_long": -3.7,
+      "swap_short": 0.0
+    },
+    "EURJPY": {
+      "broker": "EURJPYm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.033,
+      "swap_long": 0.0,
+      "swap_short": -10.0
+    },
+    "GBPJPY": {
+      "broker": "GBPJPYm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.045,
+      "swap_long": 0.0,
+      "swap_short": -20.1
+    },
+    "EURGBP": {
+      "broker": "EURGBPm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00019,
+      "swap_long": -4.3,
+      "swap_short": 0.0
+    },
+    "AUDJPY": {
+      "broker": "AUDJPYm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.033,
+      "swap_long": -0.1,
+      "swap_short": -2.2
+    },
+    "EURAUD": {
+      "broker": "EURAUDm",
+      "bars": 2600,
+      "from": "2018-07-30",
+      "to": "2026-11-26",
+      "spread_used": 0.00017,
+      "swap_long": -12.4,
+      "swap_short": 0.0
+    }
+  },
+  "approved_matrix": {
+    "XAUUSD": [
+      {
+        "strategy": "xau12_donchian_55_20",
+        "exit_mode": "day_trail",
+        "pf": 1.58,
+        "total_r": 17.84,
+        "is_r": 1.05,
+        "oos_r": 16.8,
+        "n": 58
+      },
+      {
+        "strategy": "pa_d1_inside_close",
+        "exit_mode": "be_2r",
+        "pf": 1.43,
+        "total_r": 16.88,
+        "is_r": 1.53,
+        "oos_r": 15.35,
+        "n": 63
+      },
+      {
+        "strategy": "kt_ichimoku_cross_d1",
+        "exit_mode": "be_2r",
+        "pf": 1.38,
+        "total_r": 9.71,
+        "is_r": 5.99,
+        "oos_r": 3.72,
+        "n": 40
+      }
+    ],
+    "USOIL": [],
+    "BTCUSD": [
+      {
+        "strategy": "xau12_donchian_55_20",
+        "exit_mode": "day_trail",
+        "pf": 1.87,
+        "total_r": 23.47,
+        "is_r": 15.11,
+        "oos_r": 8.36,
+        "n": 53
+      },
+      {
+        "strategy": "pa_d1_ema_pullback",
+        "exit_mode": "day_trail",
+        "pf": 1.51,
+        "total_r": 29.49,
+        "is_r": 17.85,
+        "oos_r": 11.63,
+        "n": 88
+      },
+      {
+        "strategy": "pa_d1_inside_close",
+        "exit_mode": "day_trail",
+        "pf": 1.15,
+        "total_r": 6.68,
+        "is_r": 3.99,
+        "oos_r": 2.7,
+        "n": 67
+      }
+    ],
+    "EURUSD": [],
+    "GBPUSD": [
+      {
+        "strategy": "pa_d1_inside_close",
+        "exit_mode": "day_trail",
+        "pf": 1.68,
+        "total_r": 22.19,
+        "is_r": 19.95,
+        "oos_r": 2.24,
+        "n": 60
+      },
+      {
+        "strategy": "kt_ichimoku_cross_d1",
+        "exit_mode": "day_trail",
+        "pf": 1.47,
+        "total_r": 8.63,
+        "is_r": 5.26,
+        "oos_r": 3.37,
+        "n": 35
+      },
+      {
+        "strategy": "pa_d1_ema_pullback",
+        "exit_mode": "day_trail",
+        "pf": 1.46,
+        "total_r": 34.4,
+        "is_r": 18.31,
+        "oos_r": 16.09,
+        "n": 125
+      }
+    ],
+    "USDJPY": [
+      {
+        "strategy": "xau12_donchian_55_20",
+        "exit_mode": "fixed_3r",
+        "pf": 1.34,
+        "total_r": 11.65,
+        "is_r": 9.59,
+        "oos_r": 2.06,
+        "n": 50
+      },
+      {
+        "strategy": "pa_d1_inside_close",
+        "exit_mode": "day_trail",
+        "pf": 1.16,
+        "total_r": 8.42,
+        "is_r": 3.6,
+        "oos_r": 4.82,
+        "n": 87
+      }
+    ],
+    "USDCHF": [],
+    "AUDUSD": [
+      {
+        "strategy": "pa_d1_ema_pullback",
+        "exit_mode": "day_trail",
+        "pf": 1.25,
+        "total_r": 15.38,
+        "is_r": 3.38,
+        "oos_r": 12.0,
+        "n": 94
+      }
+    ],
+    "USDCAD": [],
+    "NZDUSD": [],
+    "EURJPY": [],
+    "GBPJPY": [
+      {
+        "strategy": "pa_d1_inside_close",
+        "exit_mode": "day_trail",
+        "pf": 1.31,
+        "total_r": 12.04,
+        "is_r": 11.98,
+        "oos_r": 0.06,
+        "n": 64
+      }
+    ],
+    "EURGBP": [
+      {
+        "strategy": "pa_d1_inside_close",
+        "exit_mode": "day_trail",
+        "pf": 1.3,
+        "total_r": 9.37,
+        "is_r": 7.96,
+        "oos_r": 1.4,
+        "n": 53
+      }
+    ],
+    "AUDJPY": [
+      {
+        "strategy": "pa_d1_inside_close",
+        "exit_mode": "day_trail",
+        "pf": 1.54,
+        "total_r": 17.22,
+        "is_r": 14.06,
+        "oos_r": 3.16,
+        "n": 53
+      },
+      {
+        "strategy": "pa_d1_ema_pullback",
+        "exit_mode": "day_trail",
+        "pf": 1.17,
+        "total_r": 12.54,
+        "is_r": 7.96,
+        "oos_r": 4.58,
+        "n": 103
+      }
+    ],
+    "EURAUD": []
+  }
+}

@@ -20,6 +20,7 @@ from core import (
     drift_monitor,
     execution_mt5,
     portfolio_risk,
+    position_manager,
     pre_trade_gates,
     reconciler,
     stats_lab,
@@ -81,10 +82,21 @@ class ZeroTrustCouncil:
 
         self.nguong = strict_json_loads((self.config_dir / "nguong.json").read_text(encoding="utf-8-sig"))
         self.risk_policy = strict_json_loads((self.config_dir / "risk_policy.json").read_text(encoding="utf-8-sig"))
+        matrix_p = self.config_dir / "strategy_matrix.json"
+        if matrix_p.exists():
+            try:
+                m_raw = strict_json_loads(matrix_p.read_text(encoding="utf-8-sig"))
+                self.strategy_matrix: dict[str, list[dict[str, Any]]] | None = m_raw.get("approved_matrix")
+            except Exception:
+                self.strategy_matrix = None
+        else:
+            self.strategy_matrix = None
+
         self.flow_log = self.logs_dir / "luong.jsonl"
         self.hwm_file = self.state_dir / "high_water_mark.json"
         self.last_bar_file = self.state_dir / "last_processed_bar.json"
         self.error_streak_file = self.state_dir / "source_error_streak.json"
+        self.pending_file = self.state_dir / "pending_approvals.json"
 
         # Map ngược tên broker -> mã chuẩn Lab (vd: "EURUSDm" -> "EURUSD") để CRO khớp Cluster Heat chính xác
         self._broker_to_canonical = {
@@ -317,8 +329,35 @@ class ZeroTrustCouncil:
             ma_broker = self.nguong.get("ten_ma_broker", {}).get(sym, sym)
             s_info = self.mt5.symbol_info(ma_broker)
 
+            # Nếu có config/strategy_matrix.json từ kiểm toán 8 năm Exness -> CHỈ quét các chiến lược ĐẠT CHUẨN cho mã này!
+            if self.strategy_matrix is not None and sym in self.strategy_matrix:
+                approved_specs = self.strategy_matrix[sym]
+                if not approved_specs:
+                    proposals.append({
+                        "ma": sym,
+                        "khung": "D1",
+                        "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                        "hanh_dong": "DUNG_NGOAI",
+                        "entry": None,
+                        "sl": None,
+                        "tp": None,
+                        "phien_ban_prompt": self.PROMPT_VERSION,
+                        "chien_luoc": "locked_by_8y_audit",
+                        "ly_do_ngan": f"Tạm khóa {sym}: chưa đạt chuẩn Kiểm toán 8 năm Exness (IS+OOS & PF>=1.15)",
+                        "bang_chung_so": {"last_closed_bar": bar_id},
+                    })
+                    updated_bars[sym] = bar_id
+                    continue
+                scan_plan = [
+                    (sp["strategy"], strat.PROVEN_SCANNER_REGISTRY[sp["strategy"]], sp.get("exit_mode", "be_2r"))
+                    for sp in approved_specs
+                    if sp.get("strategy") in strat.PROVEN_SCANNER_REGISTRY
+                ]
+            else:
+                scan_plan = [(sname, fn, "be_2r") for sname, fn in strat.PROVEN_SCANNER_REGISTRY.items()]
+
             fired = False
-            for strat_name, fn in strat.PROVEN_SCANNER_REGISTRY.items():
+            for strat_name, fn, exit_mode in scan_plan:
                 sig_df = fn(df)
                 last = sig_df.iloc[-1]
                 side = last.get("side")
@@ -326,7 +365,12 @@ class ZeroTrustCouncil:
                     action = "MUA" if side == "BUY" else "BAN"
                     raw_entry = float(df["close"].iloc[-1])
                     raw_sl = float(last["sl"])
-                    raw_tp = float(last["tp"])
+                    # Với day_trail: đặt TP trần 5R để Position Manager kéo trailing ăn trọn sóng lớn!
+                    r_dist = abs(raw_entry - raw_sl)
+                    if exit_mode == "day_trail" and r_dist > 0:
+                        raw_tp = (raw_entry + 5.0 * r_dist) if action == "MUA" else (raw_entry - 5.0 * r_dist)
+                    else:
+                        raw_tp = float(last["tp"])
                     entry = execution_mt5.normalize_price(raw_entry, s_info) if s_info else round(raw_entry, 5)
                     sl = execution_mt5.normalize_price(raw_sl, s_info) if s_info else round(raw_sl, 5)
                     tp = execution_mt5.normalize_price(raw_tp, s_info) if s_info else round(raw_tp, 5)
@@ -343,6 +387,7 @@ class ZeroTrustCouncil:
                         "ly_do_ngan": str(last.get("note", ""))[:180],
                         "bang_chung_so": {
                             "last_closed_bar": bar_id,
+                            "exit_mode": exit_mode,
                             "atr14": round(float(last["atr14"]), 5) if not pd.isna(last["atr14"]) else None,
                             "ewma_vol_annual": sym_state.get("ewma_vol_annual"),
                         },
@@ -453,6 +498,201 @@ class ZeroTrustCouncil:
         return True, cro, "OK"
 
     # ------------------------------------------------------------------
+    # HELPERS: Swap Estimate, Pending Approval Queue & Pass-2 Executor
+    # ------------------------------------------------------------------
+    def _estimate_swap_usd_per_day(self, broker_symbol: str, action: str, lot: float) -> float:
+        info = self.mt5.symbol_info(broker_symbol)
+        if info is None or lot <= 0:
+            return 0.0
+        sw_pts = float(getattr(info, "swap_long", 0.0) if action == "MUA" else getattr(info, "swap_short", 0.0))
+        point = float(getattr(info, "point", 0.0) or 0.0)
+        t_sz = float(getattr(info, "trade_tick_size", 0.0) or point or 0.0)
+        t_vl = float(getattr(info, "trade_tick_value_loss", 0.0) or 0.0)
+        if sw_pts == 0.0 or point <= 0 or t_sz <= 0 or t_vl <= 0:
+            return 0.0
+        return round((sw_pts * point / t_sz) * t_vl * lot, 2)
+
+    def _load_pending(self) -> dict[str, dict[str, Any]]:
+        if not self.pending_file.exists():
+            return {}
+        try:
+            d = strict_json_loads(self.pending_file.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_pending(self, pending: dict[str, dict[str, Any]]) -> None:
+        atomic_write_text(self.pending_file, json.dumps(pending, ensure_ascii=False, indent=2) + "\n")
+
+    def has_pending_approvals(self) -> bool:
+        return len(self._load_pending()) > 0
+
+    def _execute_approved_proposal(
+        self,
+        prop_id: str,
+        dx: dict[str, Any],
+        lot_approved: float,
+        now2_utc: datetime,
+        t0: float,
+        market_brief: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Chạy CRO Lần 2 + Firewall 10 Cổng Lần 2 + Gửi lệnh MT5 Demo + Đăng ký Position Manager."""
+        muc = int(self.nguong.get("muc", 1))
+        if self.stop_file.exists():
+            self._log_flow(prop_id, "STOP", "có file STOP sau bước duyệt")
+            return {"id": prop_id, "status": "STOP"}
+
+        ok_cro2, cro2, cro2_msg = self._run_cro_check(dx, now2_utc, market_brief=market_brief)
+        if not ok_cro2 or cro2 is None:
+            msg = "kiểm lại CRO lần 2: " + cro2_msg
+            self._log_flow(prop_id, "CHAN", msg)
+            self._log_decision_jsonl(dx, "chan_lan2", latency_sec=time.perf_counter() - t0, error_msg=msg)
+            self._notify(f"{prop_id} bị chặn ({msg})")
+            return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        g2 = pre_trade_gates.run_ten_pre_trade_gates(
+            proposal=dx,
+            mt5_adapter=self.mt5,
+            config=self.nguong,
+            orders_sent_today=self._orders_sent_today(now2_utc),
+            cro_risk_multiplier=cro2.risk_multiplier,
+            equity_day_file=self.logs_dir / "equity_dau_ngay.json",
+            now_utc=now2_utc,
+            stop_file=self.stop_file,
+        )
+        if not g2.passed:
+            msg = "kiểm lại lần 2: " + "; ".join(g2.reasons)
+            self._log_flow(prop_id, "CHAN", msg)
+            self._log_decision_jsonl(dx, "chan_lan2", latency_sec=time.perf_counter() - t0, error_msg=msg)
+            self._notify(f"{prop_id} bị chặn ({msg})")
+            return {"id": prop_id, "status": "CHAN", "reason": msg}
+
+        final_lot = min(g2.lot, lot_approved)
+        self._log_flow(prop_id, "GUI", f"{g2.broker_symbol} {dx['hanh_dong']} lot {final_lot}")
+        exec_status, exec_detail = execution_mt5.send_demo_order_once(
+            mt5_adapter=self.mt5,
+            broker_symbol=str(g2.broker_symbol),
+            action=dx["hanh_dong"],
+            lot=final_lot,
+            sl=float(dx["sl"]),
+            tp=float(dx["tp"]),
+            proposal_id=prop_id,
+            config=self.nguong,
+        )
+        self._log_flow(prop_id, exec_status, exec_detail)
+        self._log_decision_jsonl(dx, "dat", latency_sec=time.perf_counter() - t0)
+
+        if exec_status == "DA_KHOP":
+            # Đăng ký vào Position Manager (`be_2r` / `day_trail`) với R gốc bất biến!
+            tk_val = 0
+            fill_px = float(g2.live_price or dx["entry"])
+            for tok in exec_detail.split():
+                if tok.startswith("order="):
+                    try:
+                        tk_val = int(tok.split("=", 1)[1])
+                    except ValueError:
+                        pass
+                elif tok.startswith("price="):
+                    try:
+                        fill_px = float(tok.split("=", 1)[1])
+                    except ValueError:
+                        pass
+            if tk_val > 0:
+                ev = dx.get("bang_chung_so") if isinstance(dx.get("bang_chung_so"), dict) else {}
+                position_manager.register_opened_trade(
+                    meta_path=self.state_dir / "trade_meta.json",
+                    ticket=tk_val,
+                    proposal_id=prop_id,
+                    broker_symbol=str(g2.broker_symbol),
+                    canonical=str(dx["ma"]),
+                    side=str(dx["hanh_dong"]),
+                    volume=final_lot,
+                    entry=fill_px,
+                    sl_initial=float(dx["sl"]),
+                    tp_initial=float(dx["tp"]),
+                    risk_usd_initial=float(g2.risk_usd),
+                    strategy=str(dx.get("chien_luoc", "D1")),
+                    exit_mode=str(ev.get("exit_mode", "be_2r")),
+                )
+
+        if exec_status == "KHONG_RO":
+            append_stop_reason(self.stop_file, f"KHONG_RO ({prop_id}): cần Agent 4 đối soát trước khi xóa STOP")
+            self._notify(f"{prop_id} KHONG_RO ({exec_detail}) -> ĐÃ BẬT STOP. Chạy đối soát trước khi mở lại!")
+        else:
+            self._notify(f"{prop_id} {exec_status}: {exec_detail}")
+
+        if muc == 3 and self._orders_sent_today(now2_utc) >= int(self.nguong.get("tran_lenh_moi_ngay", 3)):
+            append_stop_reason(self.stop_file, "Mức 3: đạt trần lệnh mỗi ngày — chờ con người rà soát")
+            self._notify("Mức 3 đạt trần lệnh trong ngày -> ĐÃ BẬT STOP.")
+
+        return {"id": prop_id, "status": exec_status, "detail": exec_detail, "lot": final_lot}
+
+    def process_pending_approvals(
+        self,
+        now_utc: datetime | None = None,
+        market_brief: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Xử lý hàng đợi duyệt Telegram song song (non-blocking) — KHÔNG bị kẹt chờ 10 phút giữa các mã!"""
+        pending = self._load_pending()
+        cmds = self.approval.poll_commands()
+        if not pending and not cmds:
+            return []
+
+        ref_utc = now_utc or datetime.now(timezone.utc)
+        results: list[dict[str, Any]] = []
+        changed = False
+
+        # 1. Hết hạn các đề xuất quá `expires_at_utc`
+        for pid in list(pending.keys()):
+            item = pending[pid]
+            try:
+                exp_dt = datetime.fromisoformat(str(item["expires_at_utc"]).replace("Z", "+00:00"))
+            except ValueError:
+                exp_dt = ref_utc
+            if ref_utc > exp_dt:
+                self._log_flow(pid, "HET_HAN", "quá hạn duyệt Telegram (non-blocking)")
+                self._log_decision_jsonl(item["proposal"], "duyet_het_han")
+                self._notify(f"{pid} ({item['proposal'].get('ma')}) đã HẾT HẠN duyệt.")
+                results.append({"id": pid, "status": "HET_HAN"})
+                del pending[pid]
+                changed = True
+
+        # 2. Xử lý các lệnh /stop, /huy <id>, /duyet <id> vừa nhận
+        for cmd_type, target_id in cmds:
+            if cmd_type == "STOP":
+                for pid in list(pending.keys()):
+                    self._log_flow(pid, "STOP", "nhận /stop từ Telegram")
+                    results.append({"id": pid, "status": "STOP"})
+                    del pending[pid]
+                    changed = True
+                break
+            if not target_id or target_id not in pending:
+                continue
+            item = pending.pop(target_id)
+            changed = True
+            dx = item["proposal"]
+            if cmd_type == "HUY":
+                self._log_flow(target_id, "HUY", "con người hủy qua Telegram")
+                self._log_decision_jsonl(dx, "duyet_huy")
+                self._notify(f"{target_id} ({dx.get('ma')}) ĐÃ HỦY theo lệnh /huy.")
+                results.append({"id": target_id, "status": "HUY"})
+            elif cmd_type == "DUYET":
+                self._log_flow(target_id, "DUYET")
+                res = self._execute_approved_proposal(
+                    prop_id=target_id,
+                    dx=dx,
+                    lot_approved=float(item["lot_approved"]),
+                    now2_utc=ref_utc,
+                    t0=time.perf_counter(),
+                    market_brief=market_brief,
+                )
+                results.append(res)
+
+        if changed:
+            self._save_pending(pending)
+        return results
+
+    # ------------------------------------------------------------------
     # CORE PROPOSAL PROCESSOR: Agent 4 -> Agent 5 -> Firewall #2 (10 Gates × 2) -> MT5
     # ------------------------------------------------------------------
     def process_proposal_file(
@@ -461,6 +701,7 @@ class ZeroTrustCouncil:
         code_reference_signals: list[dict[str, Any]] | None = None,
         market_brief: dict[str, Any] | None = None,
         now_utc: datetime | None = None,
+        non_blocking_approval: bool = False,
     ) -> dict[str, Any]:
         """Xử lý 1 file JSON trong de_xuat/ qua đủ mọi chốt chặn Zero-Trust (Post-Audit Hardened)."""
         t0 = time.perf_counter()
@@ -580,15 +821,35 @@ class ZeroTrustCouncil:
             }
         elif muc == 2:
             timeout_min = int(self.nguong.get("han_duyet_phut", 10))
+            ev = dx.get("bang_chung_so") if isinstance(dx.get("bang_chung_so"), dict) else {}
+            exit_mode = str(ev.get("exit_mode", "be_2r"))
+            swap_day = self._estimate_swap_usd_per_day(str(g1.broker_symbol), dx["hanh_dong"], lot_approved)
+            swap_warn = f" · Swap ~${swap_day:+.2f}/đêm (T4 ×3)" if swap_day != 0.0 else " · Swap ~$0/đêm"
             msg_tg = (
-                f"Đề xuất {prop_id} ({dx.get('chien_luoc', 'D1')})\n"
+                f"Đề xuất {prop_id} ({dx.get('chien_luoc', 'D1')} · {exit_mode})\n"
                 f"{dx['ma']} {dx['khung']} {dx['hanh_dong']} · entry {dx['entry']} · SL {dx['sl']} · TP {dx['tp']}\n"
-                f"lot {lot_approved} (code tính) · rủi ro ${g1.risk_usd} · CRO {cro1.decision} ({cro1.risk_multiplier}×)\n"
-                f"Lý do: {dx.get('ly_do_ngan', '')}\n"
+                f"lot {lot_approved} (code tính) · rủi ro ${g1.risk_usd}{swap_warn}\n"
+                f"CRO {cro1.decision} ({cro1.risk_multiplier}×) | Lý do: {dx.get('ly_do_ngan', '')}\n"
                 f"Hết hạn {timeout_min}p. Gõ /duyet {prop_id} hoặc /huy {prop_id}. Dừng: /stop"
             )
             self._notify(msg_tg)
             self._log_flow(prop_id, "CHO_DUYET")
+
+            if non_blocking_approval:
+                pending = self._load_pending()
+                pending[prop_id] = {
+                    "id": prop_id,
+                    "created_utc": ref_utc.isoformat(timespec="seconds"),
+                    "expires_at_utc": (ref_utc + timedelta(minutes=timeout_min)).isoformat(timespec="seconds"),
+                    "lot_approved": lot_approved,
+                    "risk_usd": g1.risk_usd,
+                    "swap_usd_day": swap_day,
+                    "exit_mode": exit_mode,
+                    "proposal": dx,
+                }
+                self._save_pending(pending)
+                return {"id": prop_id, "status": "CHO_DUYET", "lot": lot_approved, "risk_usd": g1.risk_usd}
+
             t_wait_start = time.perf_counter()
             ans = self.approval.wait_approval(prop_id, timeout_min * 60)
             wait_elapsed = time.perf_counter() - t_wait_start
@@ -604,69 +865,18 @@ class ZeroTrustCouncil:
             append_stop_reason(self.stop_file, msg)
             return {"id": prop_id, "status": "CHAN", "reason": msg}
 
-        # Kiểm STOP lần 2 sau bước duyệt
-        if self.stop_file.exists():
-            self._log_flow(prop_id, "STOP", "có file STOP sau bước duyệt")
-            return {"id": prop_id, "status": "STOP"}
-
-        # CẬP NHẬT ĐỒNG HỒ THỜI GIAN THỰC + CHẠY LẠI CRO + FIREWALL LẦN 2 SAU KHI DUYỆT!
         now2_utc = (ref_utc + timedelta(seconds=wait_elapsed)) if now_utc is not None else datetime.now(timezone.utc)
-
-        ok_cro2, cro2, cro2_msg = self._run_cro_check(dx, now2_utc, market_brief=market_brief)
-        if not ok_cro2 or cro2 is None:
-            msg = "kiểm lại CRO lần 2: " + cro2_msg
-            self._log_flow(prop_id, "CHAN", msg)
-            self._log_decision_jsonl(dx, "chan_lan2", latency_sec=time.perf_counter() - t0, error_msg=msg)
-            self._notify(f"{prop_id} bị chặn ({msg})")
-            return {"id": prop_id, "status": "CHAN", "reason": msg}
-
-        g2 = pre_trade_gates.run_ten_pre_trade_gates(
-            proposal=dx,
-            mt5_adapter=self.mt5,
-            config=self.nguong,
-            orders_sent_today=self._orders_sent_today(now2_utc),
-            cro_risk_multiplier=cro2.risk_multiplier,
-            equity_day_file=self.logs_dir / "equity_dau_ngay.json",
-            now_utc=now2_utc,
-            stop_file=self.stop_file,
+        return self._execute_approved_proposal(
+            prop_id=prop_id,
+            dx=dx,
+            lot_approved=lot_approved,
+            now2_utc=now2_utc,
+            t0=t0,
+            market_brief=market_brief,
         )
-        if not g2.passed:
-            msg = "kiểm lại lần 2: " + "; ".join(g2.reasons)
-            self._log_flow(prop_id, "CHAN", msg)
-            self._log_decision_jsonl(dx, "chan_lan2", latency_sec=time.perf_counter() - t0, error_msg=msg)
-            self._notify(f"{prop_id} bị chặn ({msg})")
-            return {"id": prop_id, "status": "CHAN", "reason": msg}
-
-        final_lot = min(g2.lot, lot_approved)
-        self._log_flow(prop_id, "GUI", f"{g2.broker_symbol} {dx['hanh_dong']} lot {final_lot}")
-        exec_status, exec_detail = execution_mt5.send_demo_order_once(
-            mt5_adapter=self.mt5,
-            broker_symbol=str(g2.broker_symbol),
-            action=dx["hanh_dong"],
-            lot=final_lot,
-            sl=float(dx["sl"]),
-            tp=float(dx["tp"]),
-            proposal_id=prop_id,
-            config=self.nguong,
-        )
-        self._log_flow(prop_id, exec_status, exec_detail)
-        self._log_decision_jsonl(dx, "dat", latency_sec=time.perf_counter() - t0)
-
-        # Chaos Drill #7: KHONG_RO -> BẬT STOP NGAY TRƯỚC KHI BÁO TELEGRAM!
-        if exec_status == "KHONG_RO":
-            append_stop_reason(self.stop_file, f"KHONG_RO ({prop_id}): cần Agent 4 đối soát trước khi xóa STOP")
-            self._notify(f"{prop_id} KHONG_RO ({exec_detail}) -> ĐÃ BẬT STOP. Chạy đối soát trước khi mở lại!")
-        else:
-            self._notify(f"{prop_id} {exec_status}: {exec_detail}")
-
-        if muc == 3 and self._orders_sent_today(now2_utc) >= int(self.nguong.get("tran_lenh_moi_ngay", 3)):
-            append_stop_reason(self.stop_file, "Mức 3: đạt trần lệnh mỗi ngày — chờ con người rà soát")
-            self._notify("Mức 3 đạt trần lệnh trong ngày -> ĐÃ BẬT STOP.")
-
-        return {"id": prop_id, "status": exec_status, "detail": exec_detail, "lot": final_lot}
 
     # ------------------------------------------------------------------
-    # FULL CROSS-AUDIT CYCLE (All 7 Agents)
+    # FULL CROSS-AUDIT CYCLE (All 7 Agents + Position Manager + Parallel Queue)
     # ------------------------------------------------------------------
     def run_cycle(
         self,
@@ -683,8 +893,23 @@ class ZeroTrustCouncil:
         # 1. Agent 1: Data & Macro Sentinel (ngưỡng stale riêng BTC vs T2–T6)
         brief = self.run_agent1_data_audit(ohlc_map, now_utc=ref_utc, max_stale_hours=max_stale_hours)
 
+        # 1b. Position Manager (`be_2r` + `day_trail` 1 chiều) & Auto-Journal (`journal/r-lenh.csv`)
+        pm_summary = position_manager.sync_and_manage_positions(
+            mt5_adapter=self.mt5,
+            ohlc_map=ohlc_map,
+            nguong=self.nguong,
+            state_dir=self.state_dir,
+            journal_dir=self.journal_dir,
+            strategy_matrix=self.strategy_matrix,
+            log_flow_fn=self._log_flow,
+            notify_fn=self._notify,
+        )
+
+        # 1c. Xử lý các kèo đang chờ duyệt song song trên Telegram trước
+        pending_outcomes = self.process_pending_approvals(now_utc=ref_utc, market_brief=brief)
+
         # 2. Nếu STOP đang kích hoạt -> KHÔNG sinh thêm hàng loạt đề xuất rác, chỉ chạy Reconcile + Drift!
-        outcomes = []
+        outcomes = list(pending_outcomes)
         proposals: list[dict[str, Any]] = []
         if not self.stop_file.exists() and guard_ok:
             code_signals, proposals = self.run_agent2_scan_proposals(ohlc_map, brief, now_utc=ref_utc)
@@ -695,7 +920,11 @@ class ZeroTrustCouncil:
             for pfile in sorted(self.proposals_dir.glob("*.json")):
                 self.approval.poll_stop()
                 res = self.process_proposal_file(
-                    pfile, code_reference_signals=code_signals, market_brief=brief, now_utc=ref_utc
+                    pfile,
+                    code_reference_signals=code_signals,
+                    market_brief=brief,
+                    now_utc=ref_utc,
+                    non_blocking_approval=True,
                 )
                 outcomes.append({"file": pfile.name, **res})
                 pfile.replace(self.processed_dir / pfile.name)
@@ -740,6 +969,8 @@ class ZeroTrustCouncil:
             "agent1_data_safe": brief["all_safe"],
             "trad_market_open": brief["trad_market_open"],
             "agent2_new_bar_proposals": len(proposals),
+            "position_manager": pm_summary,
+            "pending_approvals_count": len(self._load_pending()),
             "outcomes": outcomes,
             "agent4_reconcile_ok": rec_report.ok,
             "agent6_drift_status": drift_rep.status,

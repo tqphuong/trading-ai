@@ -125,6 +125,7 @@ class PaperMT5Adapter:
     ACCOUNT_TRADE_MODE_DEMO = 0
     ACCOUNT_TRADE_MODE_REAL = 2
     TRADE_ACTION_DEAL = 1
+    TRADE_ACTION_SLTP = 6
     ORDER_TYPE_BUY = 0
     ORDER_TYPE_SELL = 1
     ORDER_TIME_GTC = 0
@@ -216,6 +217,15 @@ class PaperMT5Adapter:
         self.order_send_calls += 1
         if self.fail_next_order_send_none:
             return None
+        if request.get("action") == self.TRADE_ACTION_SLTP:
+            pos_ticket = int(request.get("position", 0))
+            for p in self._positions:
+                if p.ticket == pos_ticket:
+                    p.sl = float(request.get("sl", p.sl))
+                    p.tp = float(request.get("tp", p.tp))
+                    self._save_state()
+                    return OrderResult(retcode=self.TRADE_RETCODE_DONE, comment="SLTP modified", order=pos_ticket)
+            return OrderResult(retcode=10013, comment="Position not found")
         sym = request["symbol"]
         tick = self.ticks[sym]
         is_buy = request["type"] == self.ORDER_TYPE_BUY
@@ -315,6 +325,7 @@ class LiveMT5Adapter:
         self.expected_terminal_dir = expected_terminal_dir
         self.ACCOUNT_TRADE_MODE_DEMO = mt5.ACCOUNT_TRADE_MODE_DEMO
         self.TRADE_ACTION_DEAL = mt5.TRADE_ACTION_DEAL
+        self.TRADE_ACTION_SLTP = mt5.TRADE_ACTION_SLTP
         self.ORDER_TYPE_BUY = mt5.ORDER_TYPE_BUY
         self.ORDER_TYPE_SELL = mt5.ORDER_TYPE_SELL
         self.ORDER_TIME_GTC = mt5.ORDER_TIME_GTC
@@ -419,3 +430,60 @@ def send_demo_order_once(
     if getattr(res, "retcode", None) == mt5_adapter.TRADE_RETCODE_DONE:
         return "DA_KHOP", f"order={getattr(res, 'order', 0)} deal={getattr(res, 'deal', 0)} price={getattr(res, 'price', 0)}"
     return "TU_CHOI", f"retcode={getattr(res, 'retcode', None)} {getattr(res, 'comment', '')}"
+
+
+def send_demo_sltp_modify(
+    mt5_adapter: Any,
+    position: Any,
+    new_sl: float,
+    new_tp: float | None = None,
+) -> tuple[bool, str]:
+    """Sửa SL/TP chuẩn Zero-Trust với KHÓA RATCHET 1 CHIỀU:
+    - Bắt buộc tài khoản DEMO.
+    - CHỈ cho phép dời SL theo hướng GIẢM rủi ro / KHÓA LỜI; CẤM TUYỆT ĐỐI nới rộng SL ra xa hơn!
+    - Chuẩn hóa đúng `digits` & `trade_stops_level` của broker.
+    """
+    acc = mt5_adapter.account_info()
+    if acc is None or getattr(acc, "trade_mode", None) != mt5_adapter.ACCOUNT_TRADE_MODE_DEMO:
+        return False, "FAIL-CLOSED: Không phải tài khoản MT5 DEMO khi sửa SL/TP"
+
+    sym = str(position.symbol)
+    info = mt5_adapter.symbol_info(sym)
+    tick = mt5_adapter.symbol_info_tick(sym)
+    if info is None or tick is None:
+        return False, f"Không đọc được symbol_info/tick cho {sym}"
+
+    norm_sl = normalize_price(float(new_sl), info)
+    cur_sl = float(getattr(position, "sl", 0.0) or 0.0)
+    cur_tp = float(getattr(position, "tp", 0.0) or 0.0)
+    norm_tp = normalize_price(float(new_tp), info) if new_tp is not None else cur_tp
+
+    point = float(getattr(info, "point", 0.0) or 0.0)
+    min_dist = float(getattr(info, "trade_stops_level", 0) or 0) * point
+    is_buy = int(getattr(position, "type", 0)) == getattr(mt5_adapter, "ORDER_TYPE_BUY", 0)
+
+    # KHÓA RATCHET 1 CHIỀU (bất khả xâm phạm!)
+    if is_buy:
+        if cur_sl > 0 and norm_sl <= cur_sl + point * 0.5:
+            return False, f"RATCHET BLOCK: SL mới ({norm_sl}) không chặt hơn SL cũ ({cur_sl}) cho lệnh MUA"
+        if norm_sl >= float(tick.bid) - min_dist:
+            return False, f"SL mới ({norm_sl}) chạm/vượt quá giá Bid live ({tick.bid}) hoặc trade_stops_level"
+    else:
+        if cur_sl > 0 and norm_sl >= cur_sl - point * 0.5:
+            return False, f"RATCHET BLOCK: SL mới ({norm_sl}) không chặt hơn SL cũ ({cur_sl}) cho lệnh BÁN"
+        if norm_sl <= float(tick.ask) + min_dist:
+            return False, f"SL mới ({norm_sl}) chạm/vượt quá giá Ask live ({tick.ask}) hoặc trade_stops_level"
+
+    request = {
+        "action": getattr(mt5_adapter, "TRADE_ACTION_SLTP", 6),
+        "position": int(position.ticket),
+        "symbol": sym,
+        "sl": norm_sl,
+        "tp": norm_tp,
+    }
+    res = mt5_adapter.order_send(request)
+    if res is None:
+        return False, f"SLTP modify trả None: {mt5_adapter.last_error()}"
+    if getattr(res, "retcode", None) == getattr(mt5_adapter, "TRADE_RETCODE_DONE", 10009):
+        return True, f"ticket={position.ticket} {sym} SL {cur_sl} -> {norm_sl}"
+    return False, f"SLTP modify bị từ chối: retcode={getattr(res, 'retcode', None)} {getattr(res, 'comment', '')}"

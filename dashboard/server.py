@@ -230,10 +230,14 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
 
     nguong = _read_json_safe(root / "config" / "nguong.json", {}) or {}
     risk_policy = _read_json_safe(root / "config" / "risk_policy.json", {}) or {}
+    strategy_matrix_raw = _read_json_safe(root / "config" / "strategy_matrix.json", {}) or {}
+    approved_matrix: dict[str, list[dict[str, Any]]] = strategy_matrix_raw.get("approved_matrix", {})
     heartbeat = _read_json_safe(root / "state" / "daemon_heartbeat.json", {}) or {}
     council_status = _read_json_safe(root / "reports" / "council_status.json", {}) or {}
     market_brief = _read_json_safe(root / "state" / "market_brief.json", {}) or {}
     last_bars = _read_json_safe(root / "state" / "last_processed_bar.json", {}) or {}
+    trade_meta = _read_json_safe(root / "state" / "trade_meta.json", {}) or {}
+    pending_map = _read_json_safe(root / "state" / "pending_approvals.json", {}) or {}
     agent3_audit = _read_json_safe(root / "reports" / "agent3_startup_audit.json", {}) or {}
     hwm_data = _read_json_safe(root / "state" / "high_water_mark.json", {}) or {}
     day_eq_data = _read_json_safe(root / "logs" / "equity_dau_ngay.json", {}) or {}
@@ -291,7 +295,7 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
             except Exception:
                 continue
 
-    # Tổng hợp bảng đa thị trường (kết hợp live tick MT5 + Agent 1 brief + last closed bar + nhóm mã)
+    # Tổng hợp bảng đa thị trường (kết hợp live tick MT5 + Agent 1 brief + last closed bar + Kiểm toán 8 năm)
     watchlist: list[dict[str, Any]] = []
     nhom_map: dict[str, str] = nguong.get("nhom_ma", {})
     for sym, b_sym in nguong.get("ten_ma_broker", {}).items():
@@ -299,6 +303,7 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
         brief_s = market_brief.get("symbols", {}).get(sym, {})
         spr = live_s.get("spread")
         max_spr = float(nguong.get("tran_spread_gia", {}).get(sym, 0.0))
+        app_list = approved_matrix.get(sym, []) if approved_matrix else []
         watchlist.append({
             "canonical": sym,
             "broker": b_sym,
@@ -313,7 +318,52 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
             "data_safe": brief_s.get("safe"),
             "last_bar": str(last_bars.get(sym, brief_s.get("last_bar_utc", "")))[:10],
             "stale_hours": brief_s.get("stale_hours"),
+            "audit_approved": len(app_list) > 0 if approved_matrix else True,
+            "audit_exit": app_list[0].get("exit_mode") if app_list else None,
+            "audit_pf": app_list[0].get("pf") if app_list else None,
+            "audit_count": len(app_list),
         })
+
+    # Gắn thêm thông tin Position Manager (R hiện tại, chế độ BE-2R/Day-Trail) vào danh sách vị thế mở
+    enriched_positions = []
+    for p in mt5_snap.get("positions", []):
+        m = trade_meta.get(str(p.get("ticket")), {})
+        ep = dict(p)
+        ep["r_current"] = m.get("r_current")
+        ep["exit_mode"] = m.get("exit_mode", "be_2r")
+        ep["be_done"] = bool(m.get("be_done", False))
+        ep["trail_count"] = int(m.get("trail_count", 0))
+        ep["strategy"] = m.get("strategy", "")
+        enriched_positions.append(ep)
+
+    pending_list = []
+    for pid, item in (pending_map.items() if isinstance(pending_map, dict) else []):
+        pr = item.get("proposal", {})
+        pending_list.append({
+            "id": pid,
+            "symbol": pr.get("ma"),
+            "side": pr.get("hanh_dong"),
+            "entry": pr.get("entry"),
+            "sl": pr.get("sl"),
+            "tp": pr.get("tp"),
+            "lot": item.get("lot_approved"),
+            "risk_usd": item.get("risk_usd"),
+            "exit_mode": item.get("exit_mode", "be_2r"),
+            "expires_at_utc": item.get("expires_at_utc"),
+        })
+
+    r_journal_stats = {"count": 0, "total_r": 0.0}
+    r_csv = root / "journal" / "r-lenh.csv"
+    if r_csv.exists():
+        import csv as _csv
+        r_vals = []
+        with r_csv.open("r", encoding="utf-8-sig") as f:
+            for row in _csv.DictReader(f):
+                try:
+                    r_vals.append(float(row["r"]))
+                except (KeyError, ValueError):
+                    pass
+        r_journal_stats = {"count": len(r_vals), "total_r": round(sum(r_vals), 2)}
 
     tok = os.environ.get("TL_BOT_TOKEN", "").strip()
     cid = os.environ.get("TL_CHAT_ID", "").strip()
@@ -378,6 +428,7 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
             "agent1_data_safe": market_brief.get("all_safe", council_status.get("agent1_data_safe")),
             "agent2_symbols_count": len(nguong.get("ten_ma_broker", {})),
             "agent3_verdict": agent3_audit.get("verdict", "N/A"),
+            "agent3_data_source": agent3_audit.get("data_source", ""),
             "agent3_strategy": agent3_audit.get("strategy_name", ""),
             "agent3_gates": agent3_audit.get("gates", []),
             "agent4_reconcile_ok": council_status.get("agent4_reconcile_ok"),
@@ -386,7 +437,9 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
             "agent6_secret_leaks": council_status.get("agent6_secret_leaks", 0),
         },
         "watchlist": watchlist,
-        "positions": mt5_snap.get("positions", []),
+        "positions": enriched_positions,
+        "pending_approvals": pending_list,
+        "r_journal": r_journal_stats,
         "deals_7d": mt5_snap.get("deals_7d", []),
         "flow_events": flow_events,
         "brief_md": brief_md,

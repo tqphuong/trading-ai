@@ -37,6 +37,7 @@ class ApprovalGate(Protocol):
     def startup_drain(self) -> None: ...
     def send_message(self, text: str) -> None: ...
     def poll_stop(self) -> bool: ...
+    def poll_commands(self) -> list[tuple[str, str | None]]: ...
     def wait_approval(self, proposal_id: str, timeout_sec: int) -> str: ...
 
 
@@ -108,16 +109,35 @@ class TelegramApprovalGate:
                 if self._extract_owner_cmd(u) == "/stop":
                     append_stop_reason(self.stop_file, "/stop cũ từ Telegram lúc khởi động")
 
-    def poll_stop(self) -> bool:
+    def poll_commands(self) -> list[tuple[str, str | None]]:
+        """Poll không chặn (non-blocking) lấy toàn bộ lệnh /stop, /duyet <id>, /huy <id> mới từ Telegram."""
+        cmds: list[tuple[str, str | None]] = []
         try:
             items = self._get_updates(1)
         except Exception:
-            return self.stop_file.exists()
+            return cmds
         for u in items:
             self._offset = int(u["update_id"]) + 1
-            if self._extract_owner_cmd(u) == "/stop":
+            cmd = self._extract_owner_cmd(u)
+            if not cmd:
+                continue
+            if cmd == "/stop":
                 append_stop_reason(self.stop_file, "/stop từ Telegram")
-                return True
+                cmds.append(("STOP", None))
+            elif cmd.startswith("/duyet "):
+                parts = cmd.split()
+                if len(parts) >= 2:
+                    cmds.append(("DUYET", parts[1]))
+            elif cmd.startswith("/huy "):
+                parts = cmd.split()
+                if len(parts) >= 2:
+                    cmds.append(("HUY", parts[1]))
+        return cmds
+
+    def poll_stop(self) -> bool:
+        cmds = self.poll_commands()
+        if any(c[0] == "STOP" for c in cmds):
+            return True
         return self.stop_file.exists()
 
     def wait_approval(self, proposal_id: str, timeout_sec: int) -> str:
@@ -146,8 +166,14 @@ class TelegramApprovalGate:
 class LocalMockApprovalGate:
     """Gate giả lập cho Chaos Drill, Unit Test và chế độ Shadow/Paper offline."""
 
-    def __init__(self, responses: list[str] | None = None, stop_file: Path = Path("STOP")) -> None:
+    def __init__(
+        self,
+        responses: list[str] | None = None,
+        stop_file: Path = Path("STOP"),
+        queued_commands: list[tuple[str, str | None]] | None = None,
+    ) -> None:
         self.responses = list(responses or [])
+        self.queued_commands = list(queued_commands or [])
         self.stop_file = stop_file
         self.sent_messages: list[str] = []
 
@@ -156,6 +182,14 @@ class LocalMockApprovalGate:
 
     def send_message(self, text: str) -> None:
         self.sent_messages.append(redact_secrets(text))
+
+    def poll_commands(self) -> list[tuple[str, str | None]]:
+        out = list(self.queued_commands)
+        self.queued_commands.clear()
+        for cmd, _ in out:
+            if cmd == "STOP":
+                append_stop_reason(self.stop_file, "/stop (mock)")
+        return out
 
     def poll_stop(self) -> bool:
         return self.stop_file.exists()
