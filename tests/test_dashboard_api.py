@@ -57,7 +57,7 @@ def test_dashboard_status_redacts_secrets_and_serves_html(tmp_path):
             assert "AAFakeSecretDashboardTestToken" not in raw
             data = json.loads(raw)
             assert data["telegram"]["configured"] is True
-            assert len(data["watchlist"]) == 22
+            assert len(data["watchlist"]) == 15
     finally:
         srv.shutdown()
         srv.server_close()
