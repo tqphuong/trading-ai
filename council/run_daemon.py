@@ -275,6 +275,10 @@ def main() -> None:
             cycle_num += 1
             now_utc = datetime.now(timezone.utc)
             try:
+                if is_live_mt5 and hasattr(mt5_adapter, "ensure_connected"):
+                    reconn_ok = mt5_adapter.ensure_connected()
+                    if not reconn_ok:
+                        print(f"[CYCLE #{cycle_num}] Cảnh báo: MT5 Demo tạm ngắt kết nối (đang chờ nối lại)...", flush=True)
                 ohlc_map = _load_market_feeds(ROOT, mt5_adapter, nguong, is_live_mt5)
                 summary = council.run_cycle(ohlc_map, now_utc=now_utc)
                 heartbeat = {

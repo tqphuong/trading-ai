@@ -320,3 +320,45 @@ def test_audit_usd_base_fx_sizing_usdjpy_and_usdcad():
     )
     assert lot == 0.05
     assert 45.0 <= risk <= 50.0
+
+
+def test_audit_stop_reason_dedup_and_mt5_ensure_connected(tmp_path):
+    # 1. append_stop_reason không spam lặp cùng 1 lý do liên tiếp, nhưng vẫn nối thêm lý do mới khác biệt
+    stop_p = tmp_path / "STOP"
+    pre_trade_gates.append_stop_reason(stop_p, "MT5 mất kết nối")
+    pre_trade_gates.append_stop_reason(stop_p, "MT5 mất kết nối")
+    pre_trade_gates.append_stop_reason(stop_p, "MT5 mất kết nối")
+    pre_trade_gates.append_stop_reason(stop_p, "Lỗ ngày vượt -2%")
+    lines = [ln for ln in stop_p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 2
+    assert "MT5 mất kết nối" in lines[0]
+    assert "Lỗ ngày vượt -2%" in lines[1]
+
+    # 2. LiveMT5Adapter.ensure_connected() tự shutdown + initialize khi ống IPC đứt (positions_get trả None)
+    class _FakeBrokenMT5:
+        ACCOUNT_TRADE_MODE_DEMO = 0
+        def __init__(self):
+            self.reinit_calls = 0
+            self.connected_now = False
+        def initialize(self, path=None):
+            self.reinit_calls += 1
+            self.connected_now = True
+            return True
+        def shutdown(self):
+            self.connected_now = False
+        def terminal_info(self):
+            return execution_mt5.TerminalInfo(path="C:/MT5", connected=self.connected_now)
+        def account_info(self):
+            return execution_mt5.AccountInfo(trade_mode=0, balance=5000.0, equity=5000.0) if self.connected_now else None
+        def positions_get(self):
+            return [] if self.connected_now else None
+
+    adapter = execution_mt5.LiveMT5Adapter.__new__(execution_mt5.LiveMT5Adapter)
+    adapter._mt5 = _FakeBrokenMT5()
+    adapter.expected_terminal_dir = None
+    adapter._last_init_path = None
+    assert adapter.ensure_connected() is True
+    assert adapter._mt5.reinit_calls == 1
+    # Gọi lần 2 khi đã nối ổn -> không re-initialize thừa
+    assert adapter.ensure_connected() is True
+    assert adapter._mt5.reinit_calls == 1

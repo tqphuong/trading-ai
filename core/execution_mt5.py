@@ -325,6 +325,7 @@ class LiveMT5Adapter:
 
     def initialize(self, path: str | None = None) -> bool:
         p = (path or os.environ.get("TL_MT5_PATH", "")).strip('"')
+        self._last_init_path = p or None
         ok = self._mt5.initialize(p) if p else self._mt5.initialize()
         if not ok:
             return False
@@ -338,6 +339,28 @@ class LiveMT5Adapter:
                 self._mt5.shutdown()
                 raise RuntimeError("FAIL-CLOSED: Đang nối sai thư mục Terminal MT5 Demo!")
         return True
+
+    def ensure_connected(self) -> bool:
+        """Tự động nối lại ống IPC MT5 sau khi Windows Sleep/Wake hoặc Terminal vừa mở lại (vẫn khóa cứng DEMO!)."""
+        try:
+            term = self._mt5.terminal_info()
+            acc = self._mt5.account_info()
+            pos = self._mt5.positions_get()
+            if (
+                term is not None
+                and getattr(term, "connected", False)
+                and acc is not None
+                and acc.trade_mode == self._mt5.ACCOUNT_TRADE_MODE_DEMO
+                and pos is not None
+            ):
+                return True
+        except Exception:
+            pass
+        try:
+            self._mt5.shutdown()
+        except Exception:
+            pass
+        return self.initialize(getattr(self, "_last_init_path", None))
 
     def shutdown(self) -> None:
         self._mt5.shutdown()

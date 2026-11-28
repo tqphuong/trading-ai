@@ -41,12 +41,22 @@ def atomic_write_text(path: Path, content: str) -> None:
 
 
 def append_stop_reason(stop_file: Path, reason: str) -> None:
-    """Ghi lý do STOP theo chế độ nối thêm — KHÔNG BAO GIỜ ghi đè mất nguyên nhân STOP gốc đầu tiên."""
+    """Ghi lý do STOP theo chế độ nối thêm — KHÔNG ghi đè nguyên nhân gốc và chống lặp dòng trùng liên tiếp."""
     ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    line = f"[{ts}] {reason}\n"
+    clean_reason = reason.strip()
     stop_file.parent.mkdir(parents=True, exist_ok=True)
+    if stop_file.exists():
+        try:
+            lines = [ln.strip() for ln in stop_file.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+            if lines:
+                last = lines[-1]
+                last_reason = last.split("] ", 1)[1].strip() if last.startswith("[") and "] " in last else last
+                if last_reason == clean_reason:
+                    return  # Đã ghi nguyên nhân giống hệt ở dòng cuối -> không spam lặp mỗi 5 phút
+        except OSError:
+            pass
     with stop_file.open("a", encoding="utf-8") as f:
-        f.write(line)
+        f.write(f"[{ts}] {clean_reason}\n")
 
 
 def strict_json_loads(raw_text: str) -> Any:
