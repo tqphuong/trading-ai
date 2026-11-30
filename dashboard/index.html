@@ -305,6 +305,16 @@
       <span class="pill amber">Mở Telegram gõ /duyet &lt;id&gt; hoặc /huy &lt;id&gt;</span>
     </div>
 
+    <!-- VIEW SWITCHER TABS -->
+    <div class="btn-row" style="justify-content:space-between;align-items:center;">
+      <div class="seg-group">
+        <button id="tabRoom" class="active" onclick="setViewTab('room')">Phòng Điều Hành 7 Agent</button>
+        <button id="tabOps" onclick="setViewTab('ops')">Bảng Giá, Vị Thế &amp; Cài Đặt</button>
+        <button id="tabAll" onclick="setViewTab('all')">Xem Tất Cả (1 Trang)</button>
+      </div>
+      <span class="pill cyan">Góc nhìn Sếp · Tự cập nhật mỗi 5s</span>
+    </div>
+
     <!-- TOP 4 KPI CARDS -->
     <section class="grid-4">
       <div class="card">
@@ -363,8 +373,32 @@
       </div>
     </section>
 
+    <!-- EXECUTIVE 7-AGENT COMMAND ROOM (LIVE MANAGER VIEW — FIRST SCREEN!) -->
+    <section id="secCommandRoom" class="card">
+      <div class="card-head">
+        <span class="card-title">Phòng Điều Hành 7 Agent (Góc Nhìn Sếp · Bấm vào từng bàn để soi chi tiết)</span>
+        <div class="btn-row">
+          <span id="rJournalBadge" class="pill cyan">Sổ R: 0 lệnh (0.00R)</span>
+          <span id="pytestBadge" class="pill">Pytest: Chưa chạy</span>
+        </div>
+      </div>
+      <div class="room-wrap">
+        <div class="room-hub">
+          <div class="room-hub-title">
+            <span class="led" id="hubLed"></span>
+            <span id="hubTitle">TRUNG TÂM ĐIỀU PHỐI EXNESS MT5 DEMO — ZERO-TRUST COUNCIL</span>
+          </div>
+          <div class="btn-row">
+            <span id="hubFlow" class="pill cyan mono">A1 → A2 → A4 → A5 CRO → Firewall 10 Cổng → MT5</span>
+          </div>
+        </div>
+        <div id="agentGrid" class="desk-grid"></div>
+        <div id="agentInspector" class="inspector"></div>
+      </div>
+    </section>
+
     <!-- HUMAN CONTROL CENTER -->
-    <section class="card">
+    <section id="secControlCenter" class="card">
       <div class="card-head">
         <span class="card-title">Bảng Điều Khiển Hệ Thống (Human-Only Controls)</span>
         <span class="pill">Localhost 127.0.0.1 · Zero-Trust</span>
@@ -422,32 +456,8 @@
       <div id="pytestBox" class="pytest-out"></div>
     </section>
 
-    <!-- EXECUTIVE 7-AGENT COMMAND ROOM (LIVE MANAGER VIEW) -->
-    <section class="card">
-      <div class="card-head">
-        <span class="card-title">Phòng Điều Hành 7 Agent (Góc Nhìn Sếp · Bấm vào từng bàn để soi chi tiết)</span>
-        <div class="btn-row">
-          <span id="rJournalBadge" class="pill cyan">Sổ R: 0 lệnh (0.00R)</span>
-          <span id="pytestBadge" class="pill">Pytest: Chưa chạy</span>
-        </div>
-      </div>
-      <div class="room-wrap">
-        <div class="room-hub">
-          <div class="room-hub-title">
-            <span class="led" id="hubLed"></span>
-            <span id="hubTitle">TRUNG TÂM ĐIỀU PHỐI EXNESS MT5 DEMO — ZERO-TRUST COUNCIL</span>
-          </div>
-          <div class="btn-row">
-            <span id="hubFlow" class="pill cyan mono">A1 → A2 → A4 → A5 CRO → Firewall 10 Cổng → MT5</span>
-          </div>
-        </div>
-        <div id="agentGrid" class="desk-grid"></div>
-        <div id="agentInspector" class="inspector"></div>
-      </div>
-    </section>
-
     <!-- WATCHLIST MULTI-ASSET + LIVE FLOW LOG -->
-    <section class="grid-2">
+    <section id="secWatchlist" class="grid-2">
       <div class="card">
         <div class="card-head" style="flex-wrap:wrap;gap:8px;">
           <span class="card-title">Bảng Giá Live Quét Lệnh Exness MT5 Demo (D1)</span>
@@ -499,7 +509,7 @@
     </section>
 
     <!-- OPEN POSITIONS + RECENT DEALS -->
-    <section class="grid-2-eq">
+    <section id="secPositions" class="grid-2-eq">
       <div class="card">
         <div class="card-head">
           <span class="card-title">Vị Thế Đang Mở Trên MT5 Demo</span>
@@ -733,6 +743,17 @@
       selectedAgentId = id;
       if (currentState) renderState(currentState);
     }
+
+    function setViewTab(tab) {
+      document.getElementById('tabRoom').className = tab === 'room' ? 'active' : '';
+      document.getElementById('tabOps').className = tab === 'ops' ? 'active' : '';
+      document.getElementById('tabAll').className = tab === 'all' ? 'active' : '';
+      document.getElementById('secCommandRoom').style.display = (tab === 'room' || tab === 'all') ? '' : 'none';
+      document.getElementById('secControlCenter').style.display = (tab === 'ops' || tab === 'all') ? '' : 'none';
+      document.getElementById('secWatchlist').style.display = (tab === 'ops' || tab === 'all') ? '' : 'none';
+      document.getElementById('secPositions').style.display = (tab === 'ops' || tab === 'all') ? '' : 'none';
+    }
+    setViewTab('room');
 
     function renderWatchlist(list) {
       const cats = ['ALL', ...Array.from(new Set(list.map(x => x.category || 'Khác')))];
