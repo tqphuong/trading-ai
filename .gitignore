@@ -16,6 +16,7 @@ state/
 de_xuat/
 reports/
 journal/
+graphify-out/
 data/raw/
 data/*.csv
 data/*.parquet

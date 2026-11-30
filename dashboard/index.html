@@ -134,6 +134,83 @@
     .agent-box .astat { font-size: 12px; font-weight: 700; }
     .agent-box .asub { font-size: 11px; color: var(--muted); }
 
+    /* Executive 7-Agent Command Room */
+    .room-wrap {
+      background:
+        radial-gradient(circle at 50% 45%, rgba(56,189,248,0.08), transparent 62%),
+        linear-gradient(rgba(30,41,59,0.22) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(30,41,59,0.22) 1px, transparent 1px),
+        #070b14;
+      background-size: 100% 100%, 26px 26px, 26px 26px, 100% 100%;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .room-hub {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      padding: 10px 14px; border-radius: 10px;
+      background: linear-gradient(90deg, rgba(16,185,129,0.12), rgba(56,189,248,0.10));
+      border: 1px solid rgba(56,189,248,0.35);
+    }
+    .room-hub-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+    .desk-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; }
+    @media (max-width: 1100px) { .desk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 600px)  { .desk-grid { grid-template-columns: minmax(0, 1fr); } }
+    .desk {
+      background: linear-gradient(180deg, #121b2e, #0d1424);
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      padding: 12px 13px;
+      cursor: pointer;
+      display: flex; flex-direction: column; gap: 7px;
+      transition: transform 0.14s, border-color 0.16s, box-shadow 0.16s;
+      position: relative;
+    }
+    .desk:hover { transform: translateY(-2px); border-color: var(--cyan); }
+    .desk.selected { border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(56,189,248,0.28); }
+    .desk.alert { border-color: rgba(239,68,68,0.75); box-shadow: 0 0 14px rgba(239,68,68,0.22); }
+    .desk-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .desk-who { display: flex; align-items: center; gap: 8px; }
+    .desk-avatar {
+      width: 30px; height: 30px; border-radius: 8px;
+      display: grid; place-items: center; font-weight: 800; font-size: 12px;
+      background: rgba(56,189,248,0.16); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35);
+      flex-shrink: 0;
+    }
+    .desk-name { font-weight: 700; font-size: 12.5px; line-height: 1.2; }
+    .desk-role { font-size: 11px; color: var(--muted); }
+    .led {
+      width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0;
+      background: var(--green); box-shadow: 0 0 8px var(--green);
+      animation: pulseLed 2.2s infinite;
+    }
+    .led.amber { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+    .led.red { background: var(--red); box-shadow: 0 0 10px var(--red); animation: pulseLed 0.9s infinite; }
+    @keyframes pulseLed { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+    .desk-bubble {
+      background: #080d18; border: 1px solid var(--border); border-radius: 8px;
+      padding: 7px 9px; font-size: 11.5px; color: #cbd5e1; line-height: 1.4;
+    }
+    .desk-foot { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
+    .inspector {
+      background: #0b1120; border: 1px solid rgba(56,189,248,0.35); border-radius: 10px;
+      padding: 13px 15px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .inspector-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .inspector-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 900px) { .inspector-grid { grid-template-columns: 1fr; } }
+    .insp-box { background: #10182b; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 12px; }
+    .insp-box h4 { font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 5px; letter-spacing: 0.4px; }
+    .insp-list { list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+    .pending-banner {
+      display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 12px 16px; border-radius: 10px;
+      background: linear-gradient(90deg, rgba(245,158,11,0.18), rgba(56,189,248,0.12));
+      border: 1px solid rgba(245,158,11,0.55);
+    }
+    .pending-banner.active { display: flex; }
+
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     th {
@@ -217,6 +294,15 @@
         <p id="stopReasonText">Đang khóa lệnh mới. SL/TP cũ trên máy chủ sàn vẫn giữ nguyên.</p>
       </div>
       <button class="btn-green" onclick="confirmClearStop()">Gỡ file STOP</button>
+    </div>
+
+    <!-- PENDING TELEGRAM APPROVALS BANNER -->
+    <div id="pendingBanner" class="pending-banner">
+      <div>
+        <strong style="color:#fde68a;">CÓ KÈO ĐANG CHỜ DUYỆT TRÊN TELEGRAM:</strong>
+        <span id="pendingText" class="mono" style="margin-left:6px;font-size:12px;"></span>
+      </div>
+      <span class="pill amber">Mở Telegram gõ /duyet &lt;id&gt; hoặc /huy &lt;id&gt;</span>
     </div>
 
     <!-- TOP 4 KPI CARDS -->
@@ -336,13 +422,28 @@
       <div id="pytestBox" class="pytest-out"></div>
     </section>
 
-    <!-- 7-AGENT CROSS-AUDIT MATRIX -->
+    <!-- EXECUTIVE 7-AGENT COMMAND ROOM (LIVE MANAGER VIEW) -->
     <section class="card">
       <div class="card-head">
-        <span class="card-title">Sức Khỏe Hội Đồng 7 Agent Kiểm Toán Chéo</span>
-        <span id="pytestBadge" class="pill">Pytest: Chưa chạy</span>
+        <span class="card-title">Phòng Điều Hành 7 Agent (Góc Nhìn Sếp · Bấm vào từng bàn để soi chi tiết)</span>
+        <div class="btn-row">
+          <span id="rJournalBadge" class="pill cyan">Sổ R: 0 lệnh (0.00R)</span>
+          <span id="pytestBadge" class="pill">Pytest: Chưa chạy</span>
+        </div>
       </div>
-      <div id="agentGrid" class="agent-grid"></div>
+      <div class="room-wrap">
+        <div class="room-hub">
+          <div class="room-hub-title">
+            <span class="led" id="hubLed"></span>
+            <span id="hubTitle">TRUNG TÂM ĐIỀU PHỐI EXNESS MT5 DEMO — ZERO-TRUST COUNCIL</span>
+          </div>
+          <div class="btn-row">
+            <span id="hubFlow" class="pill cyan mono">A1 → A2 → A4 → A5 CRO → Firewall 10 Cổng → MT5</span>
+          </div>
+        </div>
+        <div id="agentGrid" class="desk-grid"></div>
+        <div id="agentInspector" class="inspector"></div>
+      </div>
     </section>
 
     <!-- WATCHLIST MULTI-ASSET + LIVE FLOW LOG -->
@@ -468,6 +569,7 @@
     let configDirty = false;
     let logFilter = 'all';
     let catFilter = 'ALL';
+    let selectedAgentId = 3;
     let modalAction = null;
 
     ['inpRisk','inpDailyLoss','inpMaxPos','inpMaxOrders','inpTimeout'].forEach(id => {
@@ -625,6 +727,11 @@
     function setCatFilter(cat) {
       catFilter = cat;
       if (currentState) renderWatchlist(currentState.watchlist || []);
+    }
+
+    function selectAgent(id) {
+      selectedAgentId = id;
+      if (currentState) renderState(currentState);
     }
 
     function renderWatchlist(list) {
@@ -801,24 +908,188 @@
         ptBox.textContent = `[${pt.last_run_vn || ''}] ${pt.summary}\n${pt.output}`;
       }
 
-      // 7-Agent Matrix
+      // Pending Approvals Banner
+      const pend = s.pending_approvals || [];
+      const pBanner = document.getElementById('pendingBanner');
+      if (pend.length > 0) {
+        pBanner.classList.add('active');
+        document.getElementById('pendingText').textContent = pend.map(x => `${x.symbol} ${x.side} [${x.id}] lot=${x.lot} (${x.exit_mode})`).join('  |  ');
+      } else {
+        pBanner.classList.remove('active');
+      }
+
+      // R-Journal Badge
+      const rj = s.r_journal || { count: 0, total_r: 0 };
+      document.getElementById('rJournalBadge').textContent = `Sổ R: ${rj.count} lệnh (${rj.total_r >= 0 ? '+' : ''}${Number(rj.total_r || 0).toFixed(2)}R)`;
+
+      // Executive 7-Agent Command Room
       const ag = s.agents;
-      const cards = [
-        { n: 'Agent 1 · Sentinel', st: ag.agent1_data_safe ? 'AN TOÀN' : 'CẢNH BÁO', c: ag.agent1_data_safe ? 'pos' : 'neg', sub: `${ag.agent2_symbols_count} nguồn nến D1` },
-        { n: 'Agent 2 · Quant', st: `${ag.agent2_symbols_count} MÃ D1`, c: 'pos', sub: '4 bộ quét thực chứng' },
-        { n: 'Agent 3 · Auditor', st: ag.agent3_verdict || 'N/A', c: ag.agent3_verdict === 'TRUST' ? 'pos' : '', sub: `${(ag.agent3_gates || []).length} cổng hủy diệt` },
-        { n: 'Agent 4 · Reconciler', st: ag.agent4_reconcile_ok ? 'KHỚP 100%' : 'LỆCH / CHỜ', c: ag.agent4_reconcile_ok ? 'pos' : 'neg', sub: 'Đối soát 3 nguồn MT5' },
-        { n: 'Agent 5 · CRO Risk', st: `HEAT ${heatPct.toFixed(1)}%`, c: heatPct <= maxHeat ? 'pos' : 'neg', sub: `5 tầng · Đòn bẩy ≤3×` },
-        { n: 'Agent 6 · Watchdog', st: ag.agent6_drift_status || 'N/A', c: ag.agent6_drift_status === 'GIU_MUC_HIEN_TAI' ? 'pos' : 'neg', sub: `Secret leaks: ${ag.agent6_secret_leaks}` },
-        { n: 'Agent 7 · Chaos', st: pt.passed === true ? 'PASS 100%' : 'SẴN SÀNG', c: pt.passed === true ? 'pos' : '', sub: '9 Chaos + 10 Audit tests' },
+      const wl = s.watchlist || [];
+      const approvedSyms = wl.filter(x => x.audit_approved);
+      const lockedSyms = wl.filter(x => !x.audit_approved);
+      const openPos = s.positions || [];
+      const hubLed = document.getElementById('hubLed');
+      hubLed.className = 'led' + (s.stop.active ? ' red' : !s.daemon.running ? ' amber' : '');
+      document.getElementById('hubTitle').textContent =
+        s.stop.active
+          ? 'TRUNG TÂM ĐANG KHÓA PHANH STOP — KHÔNG PHÁT LỆNH MỚI'
+          : `TRUNG TÂM EXNESS MT5 DEMO · ${fmtUsd(s.account.equity)} · ${openPos.length} vị thế mở · ${approvedSyms.length}/${wl.length} mã BẬT`;
+
+      const desks = [
+        {
+          id: 1, code: 'A1', name: 'Macro & Data Sentinel', role: 'Trinh sát Dữ liệu & Phiên',
+          led: ag.agent1_data_safe ? '' : 'red',
+          stat: ag.agent1_data_safe ? 'AN TOÀN' : 'CẢNH BÁO',
+          bubble: ag.agent1_data_safe
+            ? `Đủ ${wl.length} nguồn nến D1 đóng chuẩn UTC. ${s.trad_market_open ? 'Phiên T2–T6 đang mở.' : 'Cuối tuần — chỉ mở BTC 24/7.'}`
+            : 'Phát hiện dữ liệu bị trễ hoặc lỗi OHLC — đang khóa phát tín hiệu!',
+          foot: `${wl.length} feeds · Anti-repaint`,
+          mandate: 'Chỉ đọc dữ liệu OHLC & độ trễ; cấm đề xuất lệnh hay chạm file cấu hình.',
+          details: [
+            `Trạng thái toàn hệ thống: ${ag.agent1_data_safe ? 'AN TOÀN 100%' : 'CẢNH BÁO'}`,
+            `Lịch phiên T2–T6: ${s.trad_market_open ? 'ĐANG MỞ' : 'NGHỈ CUỐI TUẦN'}`,
+            `Chu kỳ quét gần nhất: ${s.daemon.last_cycle_vn || '—'}`,
+          ],
+          extra: wl.slice(0, 6).map(x => `${x.canonical}: spread ${x.spread ?? '—'}/${x.max_spread} · Vol ${x.ewma_vol_pct ?? '—'}%`),
+        },
+        {
+          id: 2, code: 'A2', name: 'Quant Strategist', role: 'Bộ Quét 4 Chiến Lược D1',
+          led: pend.length > 0 ? 'amber' : '',
+          stat: pend.length > 0 ? `${pend.length} CHỜ DUYỆT` : `${approvedSyms.length} MÃ BẬT`,
+          bubble: pend.length > 0
+            ? `Đang có ${pend.length} kèo chờ sếp gõ /duyet trên Telegram!`
+            : `Đang quét ${approvedSyms.length} mã đạt chuẩn 8Y Exness; tự khóa ${lockedSyms.length} mã yếu.`,
+          foot: 'EMA · Inside · Donchian · Ichi',
+          mandate: 'Chỉ xuất đề xuất JSON đúng schema (không trường lot/id), bắt buộc lọc qua strategy_matrix.json.',
+          details: [
+            `Mã BẬT (${approvedSyms.length}): ${approvedSyms.map(x => x.canonical).join(', ') || '—'}`,
+            `Mã KHÓA AUDIT (${lockedSyms.length}): ${lockedSyms.map(x => x.canonical).join(', ') || '—'}`,
+            `Hàng đợi Telegram song song: ${pend.length} kèo`,
+          ],
+          extra: approvedSyms.map(x => `${x.canonical}: ${x.audit_exit || 'be_2r'} (PF ${x.audit_pf ?? '—'})`),
+        },
+        {
+          id: 3, code: 'A3', name: 'Backtest Auditor', role: '7 Cổng Hủy Diệt Chống Overfit',
+          led: ag.agent3_verdict === 'TRUST' ? '' : 'amber',
+          stat: ag.agent3_verdict || 'N/A',
+          bubble: ag.agent3_verdict === 'TRUST'
+            ? `Vượt 7/7 Cổng trên dữ liệu Exness thật (${ag.agent3_data_source || '8Y'})!`
+            : `Đang gắn cờ ${ag.agent3_verdict || 'N/A'} — yêu cầu kiểm tra lại chiến lược.`,
+          foot: `${(ag.agent3_gates || []).length} cổng · Anti-Overfit`,
+          mandate: 'Kiểm toán độc lập Future-Change, Random-Walk 20 seeds, phí 2× + Swap, Purged Walk-Forward.',
+          details: [
+            `Phán quyết hiện tại: ${ag.agent3_verdict || 'N/A'} (${ag.agent3_strategy || ''})`,
+            `Nguồn kiểm định: ${ag.agent3_data_source || 'Exness 8Y'}`,
+          ],
+          extra: (ag.agent3_gates || []).map(g => `Cổng ${g.id} [${g.status}]: ${g.name} — ${g.evidence}`),
+        },
+        {
+          id: 4, code: 'A4', name: 'Signal & Execution Reconciler', role: 'Đối Soát 3 Nguồn & Chống Deal Lậu',
+          led: ag.agent4_reconcile_ok ? '' : 'red',
+          stat: ag.agent4_reconcile_ok ? 'KHỚP 100%' : 'LỆCH — STOP',
+          bubble: ag.agent4_reconcile_ok
+            ? 'Đối chiếu log luong.jsonl ↔ MT5 deals ↔ vị thế mở khớp tuyệt đối 100%.'
+            : 'PHÁT HIỆN LỆCH HOẶC DEAL NGOÀI LUỒNG — ĐÃ KÉO PHANH STOP!',
+          foot: '3-Way Parity · Zero Rogue',
+          mandate: 'Chặn mọi tín hiệu ảo trước lệnh và kiểm chéo 100% deal MT5 theo magic sau lệnh.',
+          details: [
+            `Trạng thái đối soát: ${ag.agent4_reconcile_ok ? 'KHỚP 100%' : 'CẢNH BÁO LỆCH'}`,
+            `Số vị thế mang magic Hội đồng: ${s.risk.open_council_positions}`,
+            `Lịch sử deals 7 ngày: ${(s.deals_7d || []).length} giao dịch`,
+          ],
+          extra: (s.flow_events || []).slice(0, 5).map(e => `[${e.time_vn}] ${e.id} -> ${e.status}: ${e.detail}`),
+        },
+        {
+          id: 5, code: 'A5', name: 'Chief Risk Officer (CRO)', role: 'Phòng Vệ 5 Tầng & Cluster Heat',
+          led: dd >= 10 || heatPct >= maxHeat ? 'red' : dd >= 5 ? 'amber' : '',
+          stat: `HEAT ${heatPct.toFixed(1)}%`,
+          bubble: `Portfolio Heat ${heatPct.toFixed(2)}%/${maxHeat}% · Drawdown ${dd.toFixed(2)}% · Phanh rủi ro ${dd >= 10 ? '0.25×' : dd >= 5 ? '0.50×' : '1.00×'}.`,
+          foot: '5 Tầng · Đòn bẩy ≤ 3×',
+          mandate: 'Quyền VETO độc lập mọi lệnh vượt Heat 4%, Cluster 2%, Lỗ ngày -2%, DD -15%, Đòn bẩy > 3×.',
+          details: [
+            `Portfolio Heat: ${fmtUsd(s.risk.portfolio_heat_usd)} (${heatPct.toFixed(2)}% / ${maxHeat}%)`,
+            `Lãi/Lỗ ngày: ${fmtUsd(s.account.daily_pnl_usd)} (${dpPct.toFixed(2)}% / trần -${s.risk.max_daily_loss_pct}%)`,
+            `Drawdown từ đỉnh ${fmtUsd(s.account.hwm)}: ${dd.toFixed(2)}%`,
+          ],
+          extra: Object.entries(s.risk.cluster_heats_pct || {}).map(([k, v]) => `Cụm ${k}: ${Number(v).toFixed(2)}% / trần ${s.risk.max_cluster_heat_pct}%`),
+        },
+        {
+          id: 6, code: 'A6', name: 'Drift & Secret Watchdog', role: 'Giám Sát Trôi Lệch & Bảo Mật',
+          led: ag.agent6_drift_status === 'GIU_MUC_HIEN_TAI' && Number(ag.agent6_secret_leaks || 0) === 0 ? '' : 'red',
+          stat: ag.agent6_drift_status || 'N/A',
+          bubble: Number(ag.agent6_secret_leaks || 0) === 0
+            ? `Mọi chỉ số trong dải chuẩn. Quét bảo mật logs/reports/state: 0 rò rỉ bí mật.`
+            : `CẢNH BÁO: Phát hiện ${ag.agent6_secret_leaks} vị trí nghi lộ bí mật!`,
+          foot: `Leaks: ${ag.agent6_secret_leaks} · Sổ R: ${rj.count}`,
+          mandate: 'Quét lộ token/API key toàn thư mục runtime & tự hạ về Shadow nếu Drift vượt dải.',
+          details: [
+            `Trạng thái Drift: ${ag.agent6_drift_status || 'N/A'}`,
+            `Rò rỉ bí mật: ${ag.agent6_secret_leaks}`,
+            `Sổ lệnh thật journal/r-lenh.csv: ${rj.count} lệnh (Tổng ${rj.total_r >= 0 ? '+' : ''}${rj.total_r}R)`,
+          ],
+          extra: (ag.agent6_out_of_band || []).length ? ag.agent6_out_of_band : ['Không có chỉ số nào vượt dải chuẩn dai-binh-thuong.json.'],
+        },
+        {
+          id: 7, code: 'A7', name: 'Chaos Judge & Position Mgr', role: 'Quản Lý BE-2R/Trail & Diễn Tập Phá Hủy',
+          led: pt.passed === false ? 'red' : '',
+          stat: openPos.length ? `CANH ${openPos.length} LỆNH` : (pt.passed === true ? 'PASS 100%' : 'SẴN SÀNG'),
+          bubble: openPos.length
+            ? `Đang canh ${openPos.length} vị thế mở bằng Ratchet 1 chiều (BE-2R / Day-Trail).`
+            : `Chưa có vị thế mở. Bộ test Chaos & Regression (41 tests) sẵn sàng chạy bất cứ lúc nào.`,
+          foot: 'Ratchet 1 chiều · 41 Tests',
+          mandate: 'Chỉ dời SL theo chiều giảm rủi ro (BE-2R / Day-Trail), tự ghi R khi đóng & chạy 9 Chaos Drills.',
+          details: [
+            `Vị thế đang bảo vệ: ${openPos.length} lệnh`,
+            `Kết quả Pytest: ${pt.summary || 'Chưa chạy từ dashboard'}`,
+            `Tự nối lại MT5 IPC sau Sleep: ĐÃ BẬT`,
+          ],
+          extra: openPos.length
+            ? openPos.map(p => `#${p.ticket} ${p.symbol} ${p.side}: ${p.r_current != null ? (p.r_current >= 0 ? '+' : '') + p.r_current + 'R' : ''} · ${p.be_done ? 'ĐÃ KÉO BE/TRAIL' : 'Chờ ' + (p.exit_mode || 'be_2r')} · PnL ${fmtUsd(p.profit)}`)
+            : ['Bấm nút "Chạy Test (Pytest)" phía trên để diễn tập lại toàn bộ 41 bài kiểm định ngay.'],
+        },
       ];
-      document.getElementById('agentGrid').innerHTML = cards.map(c => `
-        <div class="agent-box">
-          <div class="aname">${esc(c.n)}</div>
-          <div class="astat ${c.c}">${esc(c.st)}</div>
-          <div class="asub">${esc(c.sub)}</div>
+
+      document.getElementById('agentGrid').innerHTML = desks.map(d => `
+        <div class="desk ${selectedAgentId === d.id ? 'selected' : ''} ${d.led === 'red' ? 'alert' : ''}" onclick="selectAgent(${d.id})">
+          <div class="desk-top">
+            <div class="desk-who">
+              <div class="desk-avatar">${esc(d.code)}</div>
+              <div>
+                <div class="desk-name">${esc(d.name)}</div>
+                <div class="desk-role">${esc(d.role)}</div>
+              </div>
+            </div>
+            <span class="led ${d.led}"></span>
+          </div>
+          <div class="desk-bubble">${esc(d.bubble)}</div>
+          <div class="desk-foot">
+            <span>${esc(d.foot)}</span>
+            <strong class="${d.led === 'red' ? 'neg' : d.led === 'amber' ? '' : 'pos'}">${esc(d.stat)}</strong>
+          </div>
         </div>
       `).join('');
+
+      const curD = desks.find(x => x.id === selectedAgentId) || desks[0];
+      document.getElementById('agentInspector').innerHTML = `
+        <div class="inspector-head">
+          <div>
+            <strong>[${esc(curD.code)}] ${esc(curD.name)}</strong>
+            <span style="color:var(--muted);margin-left:8px;font-size:12px;">${esc(curD.role)}</span>
+          </div>
+          <span class="pill ${curD.led === 'red' ? 'red' : curD.led === 'amber' ? 'amber' : 'green'}">${esc(curD.stat)}</span>
+        </div>
+        <div style="font-size:12px;color:#93c5fd;"><strong>Quyền hạn Zero-Trust:</strong> ${esc(curD.mandate)}</div>
+        <div class="inspector-grid">
+          <div class="insp-box">
+            <h4>Thông số trực tiếp</h4>
+            <ul class="insp-list">${curD.details.map(t => `<li>• ${esc(t)}</li>`).join('')}</ul>
+          </div>
+          <div class="insp-box" style="grid-column: span 2;">
+            <h4>Bằng chứng / Chi tiết hoạt động</h4>
+            <ul class="insp-list">${curD.extra.map(t => `<li class="mono" style="white-space:normal;">• ${esc(t)}</li>`).join('')}</ul>
+          </div>
+        </div>
+      `;
 
       // Watchlist (multi-asset with category filter)
       renderWatchlist(s.watchlist || []);
