@@ -104,6 +104,16 @@ def test_capped_collateral_500_allows_fixed_20_usd_and_blocks_constitutional_vio
     assert budget_bad == 0.0
     assert err_bad is not None and "2%" in err_bad
 
+    # Khi fixed_usd = $20 + realized_vol = 55% (ETH/BTC), CRO KHÔNG bóp kép xuống $4.38
+    from core import portfolio_risk as pr
+    pol = json.loads((REPO_ROOT / "config" / "risk_policy.json").read_text(encoding="utf-8-sig"))
+    cro_res = pr.evaluate_cro_verdict(
+        "ETHUSD", "MUA", 1707.0, 1648.6, 500.0, 2000.0, 0.0, [], pol,
+        realized_vol_annual=0.55, risk_usd_override=20.0, bankroll_usd=2000.0,
+    )
+    assert cro_res.decision == "APPROVE"
+    assert cro_res.risk_multiplier == 1.0
+
 
 def test_500_collateral_fixed_20_executes_valid_fx_h4_and_enforces_free_margin_guard(tmp_path):
     now_utc = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)

@@ -161,9 +161,9 @@ def evaluate_cro_verdict(
     if dd_mult < 1.0:
         reasons.append(f"Phanh Drawdown nấc '{dd_tier}' (DD={dd:.2%}): hạ hệ số rủi ro còn {dd_mult:.2f}×")
 
-    # Tầng 3a: Volatility Targeting
+    # Tầng 3a: Volatility Targeting (chỉ áp cho chế độ % equity; khi fixed_usd $20, khoảng SL theo ATR đã tự co giãn theo vol!)
     limits = policy.get("portfolio_limits", {})
-    if realized_vol_annual is not None and realized_vol_annual > 0:
+    if risk_usd_override is None and realized_vol_annual is not None and realized_vol_annual > 0:
         vt = vol_target_scale(
             realized_vol_annual,
             target_vol=float(limits.get("vol_target_annual", 0.12)),
