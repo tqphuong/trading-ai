@@ -259,21 +259,28 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
     acc = mt5_snap.get("account") or council_status.get("account") or {}
     equity = float(acc.get("equity", 0.0) or 0.0)
     balance = float(acc.get("balance", 0.0) or 0.0)
+    margin_free = float(acc.get("margin_free", 0.0) or 0.0)
     hwm = float(hwm_data.get("hwm", equity) or equity)
     day_start_eq = float(day_eq_data.get("equity", equity) or equity)
 
+    risk_mode = str(nguong.get("risk_mode", "pct_equity")).lower()
+    virtual_bankroll = float(nguong.get("virtual_bankroll_usd", 0.0) or 0.0)
+    risk_per_trade_usd = float(nguong.get("risk_per_trade_usd", 20.0) or 20.0)
+    risk_basis_usd = max(equity, virtual_bankroll) if (risk_mode == "fixed_usd" and virtual_bankroll > 0) else equity
+
     daily_pnl_usd = round(equity - day_start_eq, 2) if day_start_eq > 0 else 0.0
-    daily_pnl_pct = round(((equity - day_start_eq) / day_start_eq) * 100.0, 2) if day_start_eq > 0 else 0.0
+    daily_base_usd = max(day_start_eq, virtual_bankroll) if (risk_mode == "fixed_usd" and virtual_bankroll > 0) else day_start_eq
+    daily_pnl_pct = round(((equity - day_start_eq) / daily_base_usd) * 100.0, 2) if daily_base_usd > 0 else 0.0
     dd_pct = round(max(0.0, (hwm - equity) / hwm) * 100.0, 2) if hwm > 0 else 0.0
 
     council_positions = [p for p in mt5_snap.get("positions", []) if p.get("is_council")]
     port_heat_usd = round(sum(float(p.get("risk_usd", 0.0)) for p in council_positions), 2)
-    port_heat_pct = round((port_heat_usd / equity) * 100.0, 2) if equity > 0 else 0.0
+    port_heat_pct = round((port_heat_usd / risk_basis_usd) * 100.0, 2) if risk_basis_usd > 0 else 0.0
 
     cluster_heats: dict[str, float] = {}
     for cname, members in risk_policy.get("factor_clusters", {}).items():
         c_usd = sum(float(p.get("risk_usd", 0.0)) for p in council_positions if p.get("canonical") in members)
-        cluster_heats[cname] = round((c_usd / equity) * 100.0, 2) if equity > 0 else 0.0
+        cluster_heats[cname] = round((c_usd / risk_basis_usd) * 100.0, 2) if risk_basis_usd > 0 else 0.0
 
     # Đọc 40 dòng log gần nhất từ logs/luong.jsonl
     flow_events: list[dict[str, Any]] = []
@@ -304,6 +311,8 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
         spr = live_s.get("spread")
         max_spr = float(nguong.get("tran_spread_gia", {}).get(sym, 0.0))
         app_list = approved_matrix.get(sym, []) if approved_matrix else []
+        last_d1 = str(last_bars.get(sym, brief_s.get("last_bar_utc", "")))[:10]
+        last_h4 = str(last_bars.get(f"{sym}:H4", ""))[:16].replace("T", " ")
         watchlist.append({
             "canonical": sym,
             "broker": b_sym,
@@ -316,11 +325,14 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
             "contract_size": live_s.get("contract_size", nguong.get("contract_size_fallback", {}).get(sym)),
             "ewma_vol_pct": round(float(brief_s.get("ewma_vol_annual", 0.0)) * 100.0, 1) if brief_s.get("ewma_vol_annual") is not None else None,
             "data_safe": brief_s.get("safe"),
-            "last_bar": str(last_bars.get(sym, brief_s.get("last_bar_utc", "")))[:10],
+            "last_bar": last_h4 or last_d1,
             "stale_hours": brief_s.get("stale_hours"),
             "audit_approved": len(app_list) > 0 if approved_matrix else True,
             "audit_exit": app_list[0].get("exit_mode") if app_list else None,
+            "audit_strategy": app_list[0].get("strategy") if app_list else None,
+            "audit_timeframes": sorted({str(x.get("timeframe", "D1")) for x in app_list}),
             "audit_pf": app_list[0].get("pf") if app_list else None,
+            "fits_20usd": any(bool(x.get("fits_20usd", True)) for x in app_list),
             "audit_count": len(app_list),
         })
 
@@ -399,6 +411,8 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
             "is_demo": acc.get("is_demo", acc.get("demo", False)),
             "balance": balance,
             "equity": equity,
+            "margin": float(acc.get("margin", 0.0) or 0.0),
+            "margin_free": margin_free,
             "floating_pnl": acc.get("profit", round(equity - balance, 2)),
             "currency": acc.get("currency", "USD"),
             "leverage": acc.get("leverage"),
@@ -412,6 +426,13 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
         },
         "risk": {
             "autonomy_level": int(nguong.get("muc", 1)),
+            "risk_mode": risk_mode,
+            "risk_per_trade_usd": risk_per_trade_usd,
+            "virtual_bankroll_usd": virtual_bankroll,
+            "risk_basis_usd": round(risk_basis_usd, 2),
+            "max_collateral_risk_pct": float(nguong.get("max_collateral_risk_pct", 8.0)),
+            "min_free_margin_multiplier": float(nguong.get("min_free_margin_multiplier", 2.0)),
+            "timeframes": [str(x).upper() for x in nguong.get("timeframes", ["D1"])],
             "max_risk_per_trade_pct": float(nguong.get("rui_ro_toi_da_moi_lenh_phan_tram", 1.0)),
             "max_daily_loss_pct": float(nguong.get("tran_lo_ngay_phan_tram", 2.0)),
             "max_positions": int(nguong.get("so_vi_the_toi_da", 3)),
@@ -525,6 +546,23 @@ def update_safe_risk_params(root: Path, payload: dict[str, Any]) -> dict[str, An
         return val
 
     try:
+        if "risk_mode" in payload:
+            rm = str(payload["risk_mode"]).strip().lower()
+            if rm not in ("fixed_usd", "pct_equity"):
+                raise ValueError("risk_mode chỉ hỗ trợ 'fixed_usd' hoặc 'pct_equity'")
+            cfg["risk_mode"] = rm
+        if "virtual_bankroll_usd" in payload:
+            cfg["virtual_bankroll_usd"] = round(float(_bound_float("virtual_bankroll_usd", 250.0, 100000.0)), 2)
+        if "risk_per_trade_usd" in payload:
+            r_usd = round(float(_bound_float("risk_per_trade_usd", 5.0, 200.0)), 2)
+            bankroll_chk = float(cfg.get("virtual_bankroll_usd", 2000.0))
+            if r_usd > bankroll_chk * 0.02 + 1e-9:
+                raise ValueError(f"Vi phạm Hiến pháp: risk_per_trade_usd (${r_usd:.2f}) > 2% Virtual Bankroll (${bankroll_chk:,.2f})")
+            cfg["risk_per_trade_usd"] = r_usd
+        if "max_collateral_risk_pct" in payload:
+            cfg["max_collateral_risk_pct"] = _bound_float("max_collateral_risk_pct", 1.0, 15.0)
+        if "min_free_margin_multiplier" in payload:
+            cfg["min_free_margin_multiplier"] = _bound_float("min_free_margin_multiplier", 1.2, 5.0)
         if "rui_ro_toi_da_moi_lenh_phan_tram" in payload:
             cfg["rui_ro_toi_da_moi_lenh_phan_tram"] = _bound_float("rui_ro_toi_da_moi_lenh_phan_tram", 0.1, 1.0)
         if "tran_lo_ngay_phan_tram" in payload:

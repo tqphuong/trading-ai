@@ -22,6 +22,7 @@ def _setup_council(tmp_path: Path, muc: int = 2, queued_cmds=None):
     ng_p = tmp_path / "config" / "nguong.json"
     ng = json.loads(ng_p.read_text(encoding="utf-8-sig"))
     ng["muc"] = muc
+    ng["risk_mode"] = "pct_equity"
     ng["ten_ma_broker"] = {k: k for k in ng["ten_ma_broker"]}
     ng["khung_gian_spread_vn"] = []
     ng["khung_tranh_tin_ict"] = []
@@ -137,15 +138,15 @@ def test_non_blocking_parallel_telegram_approval_queue(tmp_path):
 def test_strategy_matrix_locks_unproven_symbols(tmp_path):
     council, _, _ = _setup_council(tmp_path, muc=1)
     wed_utc = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
-    px = data_audit.simulate_tcu_prices(days=150, seed=77, symbols=["USDCAD", "XAUUSD"])
+    px = data_audit.simulate_tcu_prices(days=150, seed=77, symbols=["NZDUSD", "XAUUSD"])
     px.index = pd.date_range(end=pd.Timestamp("2026-11-24", tz="UTC"), periods=len(px), freq="D")
     ohlc = {
-        "USDCAD": data_audit.simulate_ohlc_from_close(px["USDCAD"], seed=31),
+        "NZDUSD": data_audit.simulate_ohlc_from_close(px["NZDUSD"], seed=31),
         "XAUUSD": data_audit.simulate_ohlc_from_close(px["XAUUSD"], seed=32),
     }
     brief = council.run_agent1_data_audit(ohlc, now_utc=wed_utc)
     _, props = council.run_agent2_scan_proposals(ohlc, brief, now_utc=wed_utc)
     by_sym = {p["ma"]: p for p in props}
-    # USDCAD bị khóa trong config/strategy_matrix.json (âm -11R trên 8 năm Exness) -> PHẢI DUNG_NGOAI!
-    assert by_sym["USDCAD"]["hanh_dong"] == "DUNG_NGOAI"
-    assert by_sym["USDCAD"]["chien_luoc"] == "locked_by_8y_audit"
+    # NZDUSD bị khóa trong config/strategy_matrix.json (0 tổ hợp đạt chuẩn 8 năm Exness) -> PHẢI DUNG_NGOAI!
+    assert by_sym["NZDUSD"]["hanh_dong"] == "DUNG_NGOAI"
+    assert by_sym["NZDUSD"]["chien_luoc"] == "locked_by_8y_audit"

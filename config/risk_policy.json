@@ -21,11 +21,13 @@
     "min_sl_to_expected_move_ratio": 0.25
   },
   "factor_clusters": {
-    "USD_EXPOSURE": ["XAUUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD"],
-    "JPY_CROSSES": ["USDJPY", "EURJPY", "GBPJPY", "AUDJPY"],
-    "EUR_GBP_EXPOSURE": ["EURUSD", "GBPUSD", "EURGBP", "EURJPY", "GBPJPY", "EURAUD"],
+    "USD_EXPOSURE": ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD"],
+    "JPY_CROSSES": ["USDJPY", "EURJPY", "GBPJPY", "AUDJPY", "CADJPY", "CHFJPY", "NZDJPY"],
+    "EUR_GBP_EXPOSURE": ["EURUSD", "GBPUSD", "EURGBP", "EURJPY", "GBPJPY", "EURAUD", "GBPAUD", "EURCAD"],
+    "AUD_NZD_CAD_EXPOSURE": ["AUDUSD", "NZDUSD", "USDCAD", "AUDJPY", "EURAUD", "GBPAUD", "AUDCAD", "NZDJPY", "AUDNZD", "CADJPY", "EURCAD"],
+    "COMMODITY_METALS": ["XAUUSD", "XAGUSD"],
     "ENERGY_MACRO": ["USOIL"],
-    "CRYPTO_LIQUIDITY": ["BTCUSD"]
+    "CRYPTO_LIQUIDITY": ["BTCUSD", "ETHUSD"]
   },
   "stress_scenarios": [
     { "name": "1987_Black_Monday", "shock_pct": -0.335, "corr_stress": 0.90, "atr_mult": 4.0 },

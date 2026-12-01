@@ -23,10 +23,12 @@ from core import (
     position_manager,
     pre_trade_gates,
     reconciler,
+    sizing,
     stats_lab,
 )
 from core.pre_trade_gates import append_stop_reason, atomic_write_text, strict_json_loads
 from core.telegram_gate import ApprovalGate, LocalMockApprovalGate, redact_secrets
+from strategies import multi_tf_suite as mtf_strat
 from strategies import proven_d1_suite as strat
 
 
@@ -42,11 +44,18 @@ def is_traditional_market_open_utc(now_utc: datetime) -> bool:
     return True
 
 
-def max_stale_hours_for_symbol(symbol: str, now_utc: datetime) -> float:
-    """Ngưỡng stale tách riêng: BTCUSD 24/7 (<= 52h) vs T2–T6 (52h T3–T6, 108h T7–T2 qua cuối tuần)."""
-    if symbol.upper().startswith(("BTC", "ETH")):
-        return 52.0
+def max_stale_hours_for_symbol(symbol: str, now_utc: datetime, timeframe: str = "D1") -> float:
+    """Ngưỡng stale tách riêng: BTC/ETH 24/7 vs T2–T6, và khung H4 vs D1."""
+    is_crypto = symbol.upper().startswith(("BTC", "ETH"))
     wd = now_utc.weekday()
+    if timeframe.upper() == "H4":
+        if is_crypto:
+            return 12.0
+        if wd in (5, 6) or (wd == 0 and now_utc.hour < 8):
+            return 64.0
+        return 14.0
+    if is_crypto:
+        return 52.0
     if wd in (0, 5, 6):  # Thứ Hai, Thứ Bảy, Chủ Nhật (qua khoảng nghỉ cuối tuần 48h + nến D1)
         return 108.0
     return 56.0
@@ -222,8 +231,11 @@ class ZeroTrustCouncil:
         if acc is None:
             return False, "Không đọc được account_info MT5"
         eq = float(acc.equity)
+        is_fixed = str(self.nguong.get("risk_mode", "pct_equity")).lower() == "fixed_usd"
+        bankroll_cfg = float(self.nguong.get("virtual_bankroll_usd", 0.0)) if is_fixed else 0.0
+        eff_eq = max(eq, bankroll_cfg) if (is_fixed and bankroll_cfg > 0) else eq
         try:
-            hwm = self._get_update_hwm(eq)
+            hwm = self._get_update_hwm(eff_eq)
             day_eq = pre_trade_gates.get_or_init_day_start_equity(
                 eq,
                 self.logs_dir / "equity_dau_ngay.json",
@@ -234,13 +246,15 @@ class ZeroTrustCouncil:
             return False, str(exc)
 
         daily_limit = float(self.risk_policy.get("daily_loss_kill_switch_pct", 0.02))
-        daily_pnl = (eq - day_eq) / day_eq if day_eq > 0 else 0.0
+        loss_denom = max(day_eq, bankroll_cfg) if (is_fixed and bankroll_cfg > 0) else day_eq
+        daily_pnl = (eq - day_eq) / loss_denom if loss_denom > 0 else 0.0
         if daily_pnl <= -abs(daily_limit):
-            msg = f"KILL SWITCH ĐẦU CHU KỲ: Lỗ ngày {daily_pnl:.2%} vượt -{daily_limit:.2%}"
+            msg = f"KILL SWITCH ĐẦU CHU KỲ: Lỗ ngày {daily_pnl:.2%} vượt -{daily_limit:.2%} (trên ${loss_denom:,.0f})"
             append_stop_reason(self.stop_file, msg)
             return False, msg
 
-        dd = max(0.0, (hwm - eq) / hwm) if hwm > 0 else 0.0
+        dd_basis = max(0.0, (hwm - eq) if not is_fixed else (hwm - max(eq, bankroll_cfg + (eq - day_eq))))
+        dd = dd_basis / hwm if hwm > 0 else 0.0
         if dd >= 0.15:
             msg = f"KILL SWITCH ĐẦU CHU KỲ: Drawdown {dd:.2%} chạm ngưỡng dừng 15%"
             append_stop_reason(self.stop_file, msg)
@@ -249,13 +263,14 @@ class ZeroTrustCouncil:
         return True, "OK"
 
     # ------------------------------------------------------------------
-    # AGENT 1: Macro & Data Sentinel (Dual Stale Thresholds + Causal Next-Step EWMA)
+    # AGENT 1: Macro & Data Sentinel (Multi-TF H4+D1 Dual Stale Thresholds + Causal Next-Step EWMA)
     # ------------------------------------------------------------------
     def run_agent1_data_audit(
         self,
         ohlc_map: dict[str, pd.DataFrame],
         now_utc: datetime | None = None,
         max_stale_hours: float | None = None,
+        ohlc_h4_map: dict[str, pd.DataFrame] | None = None,
     ) -> dict[str, Any]:
         ref_utc = now_utc or datetime.now(timezone.utc)
         brief: dict[str, Any] = {
@@ -263,13 +278,13 @@ class ZeroTrustCouncil:
             "trad_market_open": is_traditional_market_open_utc(ref_utc),
             "all_safe": True,
             "symbols": {},
+            "symbols_h4": {},
         }
         for sym, df in ohlc_map.items():
-            sym_stale = max_stale_hours if max_stale_hours is not None else max_stale_hours_for_symbol(sym, ref_utc)
+            sym_stale = max_stale_hours if max_stale_hours is not None else max_stale_hours_for_symbol(sym, ref_utc, "D1")
             res = data_audit.audit_ohlc_dataframe(df, sym, now_utc=ref_utc, max_stale_hours=sym_stale)
             rets = df["close"].pct_change().dropna()
             ppy = stats_lab.periods_for_symbol(sym)
-            # Dùng dự báo EWMA 1 bước tiếp theo CÓ cập nhật cú sốc r[-1] của nến đóng mới nhất
             curr_vol = round(portfolio_risk.ewma_next_step_vol(rets, lam=0.94, periods_per_year=ppy), 4) if len(rets) else 0.20
             brief["symbols"][sym] = {
                 "safe": res.safe,
@@ -283,11 +298,23 @@ class ZeroTrustCouncil:
             if not res.safe:
                 brief["all_safe"] = False
 
+        for sym, df4 in (ohlc_h4_map or {}).items():
+            h4_stale = max_stale_hours if max_stale_hours is not None else max_stale_hours_for_symbol(sym, ref_utc, "H4")
+            res4 = data_audit.audit_ohlc_dataframe(df4, f"{sym}:H4", now_utc=ref_utc, max_stale_hours=h4_stale)
+            brief["symbols_h4"][sym] = {
+                "safe": res4.safe,
+                "rows": res4.rows,
+                "last_bar_utc": res4.last_bar_utc,
+                "stale_hours": res4.stale_hours,
+                "max_stale_hours": h4_stale,
+                "issues": res4.issues,
+            }
+
         atomic_write_text(self.state_dir / "market_brief.json", json.dumps(brief, ensure_ascii=False, indent=2))
         return brief
 
     # ------------------------------------------------------------------
-    # FIREWALL #1 (Deterministic Scanner) + AGENT 2 (Proposal Generator with Bar Deduplication & Dual Schedule)
+    # FIREWALL #1 (Multi-TF Deterministic Scanner H4+D1) + AGENT 2 (Proposal Generator)
     # ------------------------------------------------------------------
     def run_agent2_scan_proposals(
         self,
@@ -295,11 +322,11 @@ class ZeroTrustCouncil:
         market_brief: dict[str, Any],
         now_utc: datetime | None = None,
         skip_already_processed_bars: bool = True,
+        ohlc_h4_map: dict[str, pd.DataFrame] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Quét độc lập trên nến D1 ĐÃ ĐÓNG:
-        - Dual Schedule: Cuối tuần CHỈ quét BTCUSD (bỏ qua XAUUSD/USOIL/FX đang nghỉ phiên).
-        - Bar Deduplication: Mỗi mã chỉ phát đề xuất ĐÚNG 1 LẦN cho mỗi cây nến đóng mới (chống lặp & chống báo động giả!).
-        - Làm tròn giá entry/sl/tp đúng `digits` của broker MT5.
+        """Quét độc lập trên nến H4 và D1 ĐÃ ĐÓNG (tuân thủ `config/strategy_matrix.json`):
+        - Hỗ trợ đa họ: Trend Following, BB Squeeze Breakout, ADX Mean-Reversion, Session H4 Breakout.
+        - Khử trùng theo từng cặp `(symbol, timeframe)` -> H4 quét mỗi 4h, D1 quét mỗi 24h không lặp!
         """
         ref_utc = now_utc or datetime.now(timezone.utc)
         ref_ict = ref_utc.astimezone(pre_trade_gates.ICT)
@@ -313,105 +340,123 @@ class ZeroTrustCouncil:
         code_signals: list[dict[str, Any]] = []
         proposals: list[dict[str, Any]] = []
 
-        for sym, df in ohlc_map.items():
+        tf_feeds = {"D1": ohlc_map}
+        if ohlc_h4_map:
+            tf_feeds["H4"] = ohlc_h4_map
+
+        all_syms = sorted(set(ohlc_map.keys()) | set((ohlc_h4_map or {}).keys()))
+        for sym in all_syms:
             is_crypto = sym.upper().startswith(("BTC", "ETH"))
             if not is_crypto and (not trad_open or in_rollover_spread):
                 continue
 
-            sym_state = market_brief.get("symbols", {}).get(sym, {})
-            if not sym_state.get("safe", False) or len(df) < 85:
-                continue
-
-            bar_id = str(df.index[-1])
-            if skip_already_processed_bars and last_bars.get(sym) == bar_id:
-                continue  # Cây nến D1 này đã được Hội đồng đánh giá xong -> không lặp lại mỗi 5 phút!
-
             ma_broker = self.nguong.get("ten_ma_broker", {}).get(sym, sym)
             s_info = self.mt5.symbol_info(ma_broker)
+            sym_vol = market_brief.get("symbols", {}).get(sym, {}).get("ewma_vol_annual")
 
-            # Nếu có config/strategy_matrix.json từ kiểm toán 8 năm Exness -> CHỈ quét các chiến lược ĐẠT CHUẨN cho mã này!
             if self.strategy_matrix is not None and sym in self.strategy_matrix:
                 approved_specs = self.strategy_matrix[sym]
                 if not approved_specs:
+                    df_ref = ohlc_map.get(sym) if sym in ohlc_map else (ohlc_h4_map or {}).get(sym)
+                    if df_ref is not None and not df_ref.empty:
+                        bar_id = str(df_ref.index[-1])
+                        if not (skip_already_processed_bars and last_bars.get(sym) == bar_id):
+                            proposals.append({
+                                "ma": sym,
+                                "khung": "D1",
+                                "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                                "hanh_dong": "DUNG_NGOAI",
+                                "entry": None,
+                                "sl": None,
+                                "tp": None,
+                                "phien_ban_prompt": self.PROMPT_VERSION,
+                                "chien_luoc": "locked_by_8y_audit",
+                                "ly_do_ngan": f"Tạm khóa {sym}: chưa đạt chuẩn Kiểm toán 8 năm Exness (IS+OOS & PF>=1.15)",
+                                "bang_chung_so": {"last_closed_bar": bar_id},
+                            })
+                            updated_bars[sym] = bar_id
+                    continue
+                specs_by_tf: dict[str, list[tuple[str, Any, str]]] = {}
+                for sp in approved_specs:
+                    tf_k = str(sp.get("timeframe", "D1")).upper()
+                    sname = str(sp.get("strategy", ""))
+                    if tf_k in tf_feeds and sname in mtf_strat.MULTI_TF_SCANNER_REGISTRY:
+                        specs_by_tf.setdefault(tf_k, []).append(
+                            (sname, mtf_strat.MULTI_TF_SCANNER_REGISTRY[sname], str(sp.get("exit_mode", "be_2r")))
+                        )
+            else:
+                specs_by_tf = {
+                    "D1": [(sname, fn, "be_2r") for sname, fn in strat.PROVEN_SCANNER_REGISTRY.items()]
+                }
+
+            for tf_name, scan_plan in specs_by_tf.items():
+                df = tf_feeds.get(tf_name, {}).get(sym)
+                brief_bucket = "symbols_h4" if tf_name == "H4" else "symbols"
+                sym_state = market_brief.get(brief_bucket, {}).get(sym, {})
+                if df is None or not sym_state.get("safe", False) or len(df) < 85:
+                    continue
+
+                bar_id = str(df.index[-1])
+                bar_key = sym if tf_name == "D1" else f"{sym}:{tf_name}"
+                if skip_already_processed_bars and last_bars.get(bar_key) == bar_id:
+                    continue
+
+                fired = False
+                for strat_name, fn, exit_mode in scan_plan:
+                    sig_df = fn(df)
+                    last = sig_df.iloc[-1]
+                    side = last.get("side")
+                    if side in ("BUY", "SELL"):
+                        action = "MUA" if side == "BUY" else "BAN"
+                        raw_entry = float(df["close"].iloc[-1])
+                        raw_sl = float(last["sl"])
+                        r_dist = abs(raw_entry - raw_sl)
+                        if exit_mode == "day_trail" and r_dist > 0:
+                            raw_tp = (raw_entry + 5.0 * r_dist) if action == "MUA" else (raw_entry - 5.0 * r_dist)
+                        else:
+                            raw_tp = float(last["tp"])
+                        entry = execution_mt5.normalize_price(raw_entry, s_info) if s_info else round(raw_entry, 5)
+                        sl = execution_mt5.normalize_price(raw_sl, s_info) if s_info else round(raw_sl, 5)
+                        tp = execution_mt5.normalize_price(raw_tp, s_info) if s_info else round(raw_tp, 5)
+                        prop = {
+                            "ma": sym,
+                            "khung": tf_name,
+                            "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                            "hanh_dong": action,
+                            "entry": entry,
+                            "sl": sl,
+                            "tp": tp,
+                            "phien_ban_prompt": self.PROMPT_VERSION,
+                            "chien_luoc": strat_name,
+                            "ly_do_ngan": str(last.get("note", ""))[:180],
+                            "bang_chung_so": {
+                                "last_closed_bar": bar_id,
+                                "timeframe": tf_name,
+                                "exit_mode": exit_mode,
+                                "atr14": round(float(last["atr14"]), 5) if not pd.isna(last["atr14"]) else None,
+                                "ewma_vol_annual": sym_vol,
+                            },
+                        }
+                        code_signals.append(prop)
+                        proposals.append(prop)
+                        fired = True
+                        break
+
+                if not fired:
                     proposals.append({
                         "ma": sym,
-                        "khung": "D1",
+                        "khung": tf_name,
                         "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
                         "hanh_dong": "DUNG_NGOAI",
                         "entry": None,
                         "sl": None,
                         "tp": None,
                         "phien_ban_prompt": self.PROMPT_VERSION,
-                        "chien_luoc": "locked_by_8y_audit",
-                        "ly_do_ngan": f"Tạm khóa {sym}: chưa đạt chuẩn Kiểm toán 8 năm Exness (IS+OOS & PF>=1.15)",
-                        "bang_chung_so": {"last_closed_bar": bar_id},
+                        "chien_luoc": "none",
+                        "ly_do_ngan": f"Chưa đạt điều kiện dòng SO trên nến {tf_name} đóng {bar_id[:16]} cho {sym}",
+                        "bang_chung_so": {"last_closed_bar": bar_id, "timeframe": tf_name},
                     })
-                    updated_bars[sym] = bar_id
-                    continue
-                scan_plan = [
-                    (sp["strategy"], strat.PROVEN_SCANNER_REGISTRY[sp["strategy"]], sp.get("exit_mode", "be_2r"))
-                    for sp in approved_specs
-                    if sp.get("strategy") in strat.PROVEN_SCANNER_REGISTRY
-                ]
-            else:
-                scan_plan = [(sname, fn, "be_2r") for sname, fn in strat.PROVEN_SCANNER_REGISTRY.items()]
-
-            fired = False
-            for strat_name, fn, exit_mode in scan_plan:
-                sig_df = fn(df)
-                last = sig_df.iloc[-1]
-                side = last.get("side")
-                if side in ("BUY", "SELL"):
-                    action = "MUA" if side == "BUY" else "BAN"
-                    raw_entry = float(df["close"].iloc[-1])
-                    raw_sl = float(last["sl"])
-                    # Với day_trail: đặt TP trần 5R để Position Manager kéo trailing ăn trọn sóng lớn!
-                    r_dist = abs(raw_entry - raw_sl)
-                    if exit_mode == "day_trail" and r_dist > 0:
-                        raw_tp = (raw_entry + 5.0 * r_dist) if action == "MUA" else (raw_entry - 5.0 * r_dist)
-                    else:
-                        raw_tp = float(last["tp"])
-                    entry = execution_mt5.normalize_price(raw_entry, s_info) if s_info else round(raw_entry, 5)
-                    sl = execution_mt5.normalize_price(raw_sl, s_info) if s_info else round(raw_sl, 5)
-                    tp = execution_mt5.normalize_price(raw_tp, s_info) if s_info else round(raw_tp, 5)
-                    prop = {
-                        "ma": sym,
-                        "khung": "D1",
-                        "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
-                        "hanh_dong": action,
-                        "entry": entry,
-                        "sl": sl,
-                        "tp": tp,
-                        "phien_ban_prompt": self.PROMPT_VERSION,
-                        "chien_luoc": strat_name,
-                        "ly_do_ngan": str(last.get("note", ""))[:180],
-                        "bang_chung_so": {
-                            "last_closed_bar": bar_id,
-                            "exit_mode": exit_mode,
-                            "atr14": round(float(last["atr14"]), 5) if not pd.isna(last["atr14"]) else None,
-                            "ewma_vol_annual": sym_state.get("ewma_vol_annual"),
-                        },
-                    }
-                    code_signals.append(prop)
-                    proposals.append(prop)
-                    fired = True
-                    break
-
-            if not fired:
-                proposals.append({
-                    "ma": sym,
-                    "khung": "D1",
-                    "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
-                    "hanh_dong": "DUNG_NGOAI",
-                    "entry": None,
-                    "sl": None,
-                    "tp": None,
-                    "phien_ban_prompt": self.PROMPT_VERSION,
-                    "chien_luoc": "none",
-                    "ly_do_ngan": f"Chưa đạt đủ điều kiện dòng SO trên nến D1 đóng {bar_id[:10]} cho {sym}",
-                    "bang_chung_so": {"last_closed_bar": bar_id},
-                })
-            updated_bars[sym] = bar_id
+                updated_bars[bar_key] = bar_id
 
         if skip_already_processed_bars and updated_bars != last_bars:
             self._save_last_bars(updated_bars)
@@ -430,8 +475,11 @@ class ZeroTrustCouncil:
         if acc is None:
             return False, None, "Không đọc được thông tin tài khoản MT5 cho CRO"
 
+        is_fixed = str(self.nguong.get("risk_mode", "pct_equity")).lower() == "fixed_usd"
+        bankroll_cfg = float(self.nguong.get("virtual_bankroll_usd", 0.0)) if is_fixed else 0.0
+        eff_eq = max(float(acc.equity), bankroll_cfg) if (is_fixed and bankroll_cfg > 0) else float(acc.equity)
         try:
-            hwm = self._get_update_hwm(float(acc.equity))
+            hwm = self._get_update_hwm(eff_eq)
             day_eq = pre_trade_gates.get_or_init_day_start_equity(
                 float(acc.equity),
                 self.logs_dir / "equity_dau_ngay.json",
@@ -441,7 +489,8 @@ class ZeroTrustCouncil:
         except RuntimeError as exc:
             return False, None, str(exc)
 
-        daily_pnl_pct = (float(acc.equity) - day_eq) / day_eq if day_eq > 0 else 0.0
+        loss_denom = max(day_eq, bankroll_cfg) if (is_fixed and bankroll_cfg > 0) else day_eq
+        daily_pnl_pct = (float(acc.equity) - day_eq) / loss_denom if loss_denom > 0 else 0.0
         positions = self.mt5.positions_get()
         if positions is None:
             return False, None, "Fail-Closed: không đọc được vị thế MT5 cho CRO"
@@ -468,7 +517,7 @@ class ZeroTrustCouncil:
             notional_usd = float(p.price_open) * float(p.volume) * cs * q2u
             open_pos_dicts.append({
                 "symbol": canonical_sym,
-                "risk_pct": r_usd / max(float(acc.equity), 1.0),
+                "risk_pct": r_usd / max(eff_eq, 1.0),
                 "notional_usd": notional_usd,
             })
 
@@ -477,6 +526,14 @@ class ZeroTrustCouncil:
         tick = self.mt5.symbol_info_tick(ma_broker)
         eval_entry = float(tick.ask if dx["hanh_dong"] == "MUA" else tick.bid) if tick is not None else float(dx["entry"])
         sym_vol = market_brief.get("symbols", {}).get(dx["ma"], {}).get("ewma_vol_annual") if market_brief else None
+        fixed_usd_ov, resolved_bankroll, _ = sizing.resolve_risk_budget(
+            float(acc.equity), float(acc.balance), self.nguong, cro_risk_multiplier=1.0
+        )
+        cro_bankroll = (
+            max(float(acc.equity), float(resolved_bankroll) + (float(acc.equity) - day_eq))
+            if (is_fixed and resolved_bankroll > 0)
+            else None
+        )
 
         cro = portfolio_risk.evaluate_cro_verdict(
             symbol=dx["ma"],
@@ -489,6 +546,8 @@ class ZeroTrustCouncil:
             open_positions=open_pos_dicts,
             policy=self.risk_policy,
             realized_vol_annual=sym_vol,
+            risk_usd_override=fixed_usd_ov if is_fixed else None,
+            bankroll_usd=cro_bankroll,
         )
         if cro.decision == "VETO":
             msg = "Agent 5 CRO VETO: " + "; ".join(cro.reasons)
@@ -883,6 +942,7 @@ class ZeroTrustCouncil:
         ohlc_map: dict[str, pd.DataFrame],
         now_utc: datetime | None = None,
         max_stale_hours: float | None = None,
+        ohlc_h4_map: dict[str, pd.DataFrame] | None = None,
     ) -> dict[str, Any]:
         ref_utc = now_utc or datetime.now(timezone.utc)
         cycle_id = ref_utc.strftime("%Y%m%dT%H%M%SZ")
@@ -890,8 +950,8 @@ class ZeroTrustCouncil:
         # 0. Kiểm tra bảo vệ tài khoản đầu chu kỳ (HWM, lỗ ngày -2%, DD -15%)
         guard_ok, guard_msg = self._enforce_cycle_account_guards(ref_utc)
 
-        # 1. Agent 1: Data & Macro Sentinel (ngưỡng stale riêng BTC vs T2–T6)
-        brief = self.run_agent1_data_audit(ohlc_map, now_utc=ref_utc, max_stale_hours=max_stale_hours)
+        # 1. Agent 1: Data & Macro Sentinel (ngưỡng stale riêng BTC vs T2–T6, cả D1 & H4)
+        brief = self.run_agent1_data_audit(ohlc_map, now_utc=ref_utc, max_stale_hours=max_stale_hours, ohlc_h4_map=ohlc_h4_map)
 
         # 1b. Position Manager (`be_2r` + `day_trail` 1 chiều) & Auto-Journal (`journal/r-lenh.csv`)
         pm_summary = position_manager.sync_and_manage_positions(
@@ -912,9 +972,11 @@ class ZeroTrustCouncil:
         outcomes = list(pending_outcomes)
         proposals: list[dict[str, Any]] = []
         if not self.stop_file.exists() and guard_ok:
-            code_signals, proposals = self.run_agent2_scan_proposals(ohlc_map, brief, now_utc=ref_utc)
+            code_signals, proposals = self.run_agent2_scan_proposals(
+                ohlc_map, brief, now_utc=ref_utc, ohlc_h4_map=ohlc_h4_map
+            )
             for idx, prop in enumerate(proposals):
-                pfile = self.proposals_dir / f"{cycle_id}_{idx:02d}_{prop['ma']}.json"
+                pfile = self.proposals_dir / f"{cycle_id}_{idx:02d}_{prop['ma']}_{prop.get('khung', 'D1')}.json"
                 atomic_write_text(pfile, json.dumps(prop, ensure_ascii=False, indent=2))
 
             for pfile in sorted(self.proposals_dir.glob("*.json")):

@@ -91,13 +91,18 @@ def _estimate_mt5_server_offset_hours(mt5_mod: Any, broker_symbol: str) -> int:
 
 def _sync_paper_tick(mt5_adapter: Any, sym: str, close_price: float) -> None:
     if isinstance(mt5_adapter, execution_mt5.PaperMT5Adapter):
-        spread_half = {
-            "XAUUSD": 0.15,
-            "USOIL": 0.015,
-            "BTCUSD": 12.0,
-            "GBPUSD": 0.00008,
-            "EURUSD": 0.00006,
-        }.get(sym, 0.01)
+        if sym in {"XAUUSD"}:
+            spread_half = 0.15
+        elif sym in {"XAGUSD", "USOIL"}:
+            spread_half = 0.015
+        elif sym == "BTCUSD":
+            spread_half = 6.0
+        elif sym == "ETHUSD":
+            spread_half = 1.0
+        elif sym.endswith("JPY"):
+            spread_half = 0.012
+        else:
+            spread_half = 0.0001
         mt5_adapter.set_tick(sym, close_price - spread_half, close_price + spread_half)
 
 
@@ -106,18 +111,15 @@ def _load_market_feeds(
     mt5_adapter: Any,
     nguong: dict[str, Any],
     is_live_mt5: bool,
-) -> dict[str, pd.DataFrame]:
-    """Đọc nến D1 ĐÃ ĐÓNG cho 5 mã.
-    - Khi `is_live_mt5=True`: CHỈ đọc từ MT5 Demo qua `ten_ma_broker`, hiệu chỉnh offset giờ server -> UTC,
-      TUYỆT ĐỐI KHÔNG rơi sang dữ liệu giả lập nếu MT5 trả rỗng!
-    - Khi Paper-Live: đọc CSV MT5 thật (nếu có) + Binance Public API 24/7 cho BTCUSD + bộ mô phỏng tách tên riêng
-      `*_d1_paper.csv`, luôn đồng bộ `PaperMT5Adapter.set_tick()` để không bao giờ lệch giá khi restart!
-    """
+) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
+    """Đọc nến ĐÃ ĐÓNG (pos >= 1, chống repaint 100%) cho cả D1 và H4 trên toàn bộ 24 mã."""
     data_dir = root / "data"
     data_dir.mkdir(exist_ok=True)
     broker_map: dict[str, str] = nguong.get("ten_ma_broker", {})
     symbols = list(broker_map.keys()) or ["XAUUSD", "USOIL", "BTCUSD", "GBPUSD", "EURUSD"]
-    ohlc_map: dict[str, pd.DataFrame] = {}
+    tfs = [str(x).upper() for x in nguong.get("timeframes", ["D1", "H4"])]
+    ohlc_d1: dict[str, pd.DataFrame] = {}
+    ohlc_h4: dict[str, pd.DataFrame] = {}
 
     if is_live_mt5:
         import MetaTrader5 as mt5
@@ -125,45 +127,72 @@ def _load_market_feeds(
         for sym in symbols:
             b_sym = broker_map.get(sym, sym)
             mt5.symbol_select(b_sym, True)
-            # Bắt đầu từ vị trí 1 để BỎ CÂY NẾN ĐANG CHẠY (chống repaint tuyệt đối!)
-            rates = mt5.copy_rates_from_pos(b_sym, mt5.TIMEFRAME_D1, 1, 300)
-            if rates is not None and len(rates) > 0:
-                offset_h = _estimate_mt5_server_offset_hours(mt5, b_sym)
-                df = pd.DataFrame(rates)
-                df["time_utc"] = pd.to_datetime(df["time"] - offset_h * 3600, unit="s", utc=True)
-                df = df.set_index("time_utc")[["open", "high", "low", "close", "tick_volume"]]
-                df.to_csv(data_dir / f"{sym.lower()}_d1_mt5.csv")
-                ohlc_map[sym] = df
-        # Fail-Closed: tuyệt đối không rơi xuống giả lập khi đang ở chế độ MT5 Demo thật!
-        return ohlc_map
+            offset_h = _estimate_mt5_server_offset_hours(mt5, b_sym)
+            if "D1" in tfs:
+                rates_d1 = mt5.copy_rates_from_pos(b_sym, mt5.TIMEFRAME_D1, 1, 300)
+                if rates_d1 is not None and len(rates_d1) > 0:
+                    df_d1 = pd.DataFrame(rates_d1)
+                    df_d1["time_utc"] = pd.to_datetime(df_d1["time"] - offset_h * 3600, unit="s", utc=True)
+                    df_d1 = df_d1.set_index("time_utc")[["open", "high", "low", "close", "tick_volume"]]
+                    df_d1.to_csv(data_dir / f"{sym.lower()}_d1_mt5.csv")
+                    ohlc_d1[sym] = df_d1
+            if "H4" in tfs:
+                rates_h4 = mt5.copy_rates_from_pos(b_sym, mt5.TIMEFRAME_H4, 1, 300)
+                if rates_h4 is not None and len(rates_h4) > 0:
+                    df_h4 = pd.DataFrame(rates_h4)
+                    df_h4["time_utc"] = pd.to_datetime(df_h4["time"] - offset_h * 3600, unit="s", utc=True)
+                    df_h4 = df_h4.set_index("time_utc")[["open", "high", "low", "close", "tick_volume"]]
+                    df_h4.to_csv(data_dir / f"{sym.lower()}_h4_mt5.csv")
+                    ohlc_h4[sym] = df_h4
+        return ohlc_d1, ohlc_h4
 
-    # Chế độ Paper-Live: ưu tiên BTCUSD thật từ Binance Public API 24/7
-    if "BTCUSD" in symbols:
+    # Chế độ Paper-Live: ưu tiên Binance Public API 24/7 cho Crypto
+    for sym, pair in (("BTCUSD", "BTCUSDT"), ("ETHUSD", "ETHUSDT")):
+        if sym not in symbols:
+            continue
         try:
-            btc_df = data_audit.fetch_binance_public_ohlc("BTCUSDT", interval="1d", limit=250)
-            if not btc_df.empty:
-                btc_df.to_csv(data_dir / "btcusd_d1_live_public.csv")
-                ohlc_map["BTCUSD"] = btc_df
-                _sync_paper_tick(mt5_adapter, "BTCUSD", float(btc_df["close"].iloc[-1]))
+            if "D1" in tfs:
+                df_d = data_audit.fetch_binance_public_ohlc(pair, interval="1d", limit=250)
+                if not df_d.empty:
+                    df_d.to_csv(data_dir / f"{sym.lower()}_d1_live_public.csv")
+                    ohlc_d1[sym] = df_d
+                    _sync_paper_tick(mt5_adapter, sym, float(df_d["close"].iloc[-1]))
+            if "H4" in tfs:
+                df_h = data_audit.fetch_binance_public_ohlc(pair, interval="4h", limit=300)
+                if not df_h.empty:
+                    df_h.to_csv(data_dir / f"{sym.lower()}_h4_live_public.csv")
+                    ohlc_h4[sym] = df_h
         except Exception:
             pass
 
-    # Đọc CSV MT5 thật nếu người dùng đã xuất vào data/*_d1_mt5.csv
+    # Đọc CSV MT5 thật nếu có trong data/*_d1_mt5.csv hoặc *_h4_mt5.csv
     for sym in symbols:
-        if sym in ohlc_map:
-            continue
-        csv_p = data_dir / f"{sym.lower()}_d1_mt5.csv"
-        if csv_p.exists():
-            try:
-                df_csv = data_audit.load_mt5_csv(csv_p)
-                if not df_csv.empty:
-                    ohlc_map[sym] = df_csv
-                    _sync_paper_tick(mt5_adapter, sym, float(df_csv["close"].iloc[-1]))
-            except Exception:
-                pass
+        if "D1" in tfs and sym not in ohlc_d1:
+            for suffix in ("_d1_mt5.csv", "_d1_exness_8y.csv"):
+                csv_p = data_dir / f"{sym.lower()}{suffix}"
+                if csv_p.exists():
+                    try:
+                        df_csv = data_audit.load_mt5_csv(csv_p)
+                        if not df_csv.empty:
+                            ohlc_d1[sym] = df_csv.iloc[-300:]
+                            _sync_paper_tick(mt5_adapter, sym, float(df_csv["close"].iloc[-1]))
+                            break
+                    except Exception:
+                        pass
+        if "H4" in tfs and sym not in ohlc_h4:
+            for suffix in ("_h4_mt5.csv", "_h4_exness_8y.csv"):
+                csv_p = data_dir / f"{sym.lower()}{suffix}"
+                if csv_p.exists():
+                    try:
+                        df_csv = data_audit.load_mt5_csv(csv_p)
+                        if not df_csv.empty:
+                            ohlc_h4[sym] = df_csv.iloc[-300:]
+                            break
+                    except Exception:
+                        pass
 
     # Điền các mã hàng hóa/FX còn thiếu bằng dữ liệu paper tách riêng (seed tất định zlib.crc32, cập nhật tới hôm qua UTC)
-    missing_syms = [s for s in symbols if s not in ohlc_map]
+    missing_syms = [s for s in symbols if s not in ohlc_d1]
     if missing_syms:
         sim_px = data_audit.simulate_tcu_prices(days=300, seed=20261127, symbols=missing_syms)
         end_day = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=1)
@@ -171,13 +200,13 @@ def _load_market_feeds(
         for sym in missing_syms:
             det_seed = zlib.crc32(sym.encode("utf-8")) % 100000
             df_ohlc = data_audit.simulate_ohlc_from_close(sim_px[sym], seed=det_seed)
-            ohlc_map[sym] = df_ohlc
+            ohlc_d1[sym] = df_ohlc
             # Ghi ra *_d1_paper.csv (KHÔNG đè lên file thật *_d1_mt5.csv!)
             if sym == "XAUUSD":
                 df_ohlc.to_csv(data_dir / "xauusd_d1_paper.csv")
             _sync_paper_tick(mt5_adapter, sym, float(df_ohlc["close"].iloc[-1]))
 
-    return ohlc_map
+    return ohlc_d1, ohlc_h4
 
 
 def _run_startup_agent3_audit(root: Path) -> dict:
@@ -299,18 +328,20 @@ def main() -> None:
                     reconn_ok = mt5_adapter.ensure_connected()
                     if not reconn_ok:
                         print(f"[CYCLE #{cycle_num}] Cảnh báo: MT5 Demo tạm ngắt kết nối (đang chờ nối lại)...", flush=True)
-                ohlc_map = _load_market_feeds(ROOT, mt5_adapter, nguong, is_live_mt5)
-                summary = council.run_cycle(ohlc_map, now_utc=now_utc)
+                ohlc_d1_map, ohlc_h4_map = _load_market_feeds(ROOT, mt5_adapter, nguong, is_live_mt5)
+                summary = council.run_cycle(ohlc_d1_map, now_utc=now_utc, ohlc_h4_map=ohlc_h4_map)
                 heartbeat = {
                     "pid": os.getpid(),
                     "mode": "MT5_DEMO_LIVE" if is_live_mt5 else "PAPER_MT5_LIVE_SHADOW",
+                    "risk_mode": nguong.get("risk_mode", "pct_equity"),
                     "cycle": cycle_num,
                     "last_cycle_utc": summary["timestamp_utc"],
                     "last_cycle_vn": summary["timestamp_vn"],
                     "stop_active": summary["stop_active"],
                     "drift_status": summary["agent6_drift_status"],
                     "reconcile_ok": summary["agent4_reconcile_ok"],
-                    "symbols_loaded": sorted(ohlc_map.keys()),
+                    "symbols_loaded": sorted(ohlc_d1_map.keys()),
+                    "h4_symbols_loaded": sorted(ohlc_h4_map.keys()),
                     "new_bar_proposals": summary["agent2_new_bar_proposals"],
                     "interval_sec": args.interval,
                     "last_error": None,

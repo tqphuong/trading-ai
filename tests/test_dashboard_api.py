@@ -57,7 +57,10 @@ def test_dashboard_status_redacts_secrets_and_serves_html(tmp_path):
             assert "AAFakeSecretDashboardTestToken" not in raw
             data = json.loads(raw)
             assert data["telegram"]["configured"] is True
-            assert len(data["watchlist"]) == 15
+            assert len(data["watchlist"]) == 24
+            assert data["risk"]["risk_mode"] == "fixed_usd"
+            assert data["risk"]["risk_per_trade_usd"] == 20.0
+            assert data["risk"]["virtual_bankroll_usd"] == 2000.0
     finally:
         srv.shutdown()
         srv.server_close()
@@ -93,10 +96,21 @@ def test_dashboard_stop_autonomy_hard_caps_and_csrf_guard(tmp_path):
         c_hi_dd, r_dd = _post(base + "/api/config", {"tran_lo_ngay_phan_tram": 5.0})
         assert c_hi_dd == 400 and not r_dd["ok"]
 
+        # Khóa Hiến pháp Capped Collateral: SL cố định > 2% Virtual Bankroll PHẢI bị từ chối!
+        c_hi_usd, r_usd = _post(base + "/api/config", {"virtual_bankroll_usd": 1000.0, "risk_per_trade_usd": 30.0})
+        assert c_hi_usd == 400 and not r_usd["ok"]
+
         # Giá trị hợp lệ trong trần cứng -> lưu thành công
-        c_ok, r_ok = _post(base + "/api/config", {"rui_ro_toi_da_moi_lenh_phan_tram": 0.8, "so_vi_the_toi_da": 2})
+        c_ok, r_ok = _post(base + "/api/config", {
+            "risk_mode": "fixed_usd",
+            "virtual_bankroll_usd": 2000.0,
+            "risk_per_trade_usd": 20.0,
+            "rui_ro_toi_da_moi_lenh_phan_tram": 0.8,
+            "so_vi_the_toi_da": 2,
+        })
         assert c_ok == 200 and r_ok["ok"]
         saved = json.loads((tmp_path / "config" / "nguong.json").read_text(encoding="utf-8"))
+        assert saved["risk_per_trade_usd"] == 20.0
         assert saved["rui_ro_toi_da_moi_lenh_phan_tram"] == 0.8
         assert saved["so_vi_the_toi_da"] == 2
     finally:

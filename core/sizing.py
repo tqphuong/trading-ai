@@ -5,13 +5,28 @@ import math
 
 CONTRACT_DEFAULTS = {
     "XAUUSD": 100.0,
+    "XAGUSD": 5000.0,
     "BTCUSD": 1.0,
+    "ETHUSD": 1.0,
     "EURUSD": 100000.0,
     "GBPUSD": 100000.0,
     "AUDUSD": 100000.0,
     "USDJPY": 100000.0,
     "USDCHF": 100000.0,
     "USDCAD": 100000.0,
+    "NZDUSD": 100000.0,
+    "EURJPY": 100000.0,
+    "GBPJPY": 100000.0,
+    "EURGBP": 100000.0,
+    "AUDJPY": 100000.0,
+    "EURAUD": 100000.0,
+    "CADJPY": 100000.0,
+    "CHFJPY": 100000.0,
+    "GBPAUD": 100000.0,
+    "EURCAD": 100000.0,
+    "AUDCAD": 100000.0,
+    "NZDJPY": 100000.0,
+    "AUDNZD": 100000.0,
     # USOIL cố ý KHÔNG có mặc định cứng — bắt buộc đọc từ MT5 symbol_info("USOIL").trade_contract_size!
 }
 
@@ -92,6 +107,42 @@ def calc_lot_broker(
     return lot, actual_risk
 
 
+def resolve_risk_budget(
+    broker_equity_usd: float,
+    broker_balance_usd: float,
+    config: dict,
+    cro_risk_multiplier: float = 1.0,
+) -> tuple[float, float, str | None]:
+    """Tính ngân sách rủi ro (USD) và Vốn tham chiếu (Bankroll) theo 2 chế độ:
+    - `pct_equity`: % trên min(balance, equity) MT5 (mặc định Trade Lab).
+    - `fixed_usd` (Capped Collateral): SL cố định (vd $20/lệnh) trên `virtual_bankroll_usd` (vd $2,000),
+      trong khi chỉ cần để $500 trên sàn MT5 để chống rủi ro sàn hack/bùng!
+      Vẫn bị khóa cứng bởi trần Hiến pháp: <= 2% Virtual Bankroll VÀ <= `max_collateral_risk_pct`% vốn sàn.
+    """
+    mult = max(0.0, min(1.0, float(cro_risk_multiplier)))
+    mode = str(config.get("risk_mode", "pct_equity")).lower()
+    broker_base = min(float(broker_balance_usd), float(broker_equity_usd))
+    if broker_base <= 0 or mult <= 0:
+        return 0.0, 0.0, "Vốn sàn <= 0 hoặc CRO multiplier <= 0"
+
+    if mode == "fixed_usd":
+        fixed_usd = float(config.get("risk_per_trade_usd", 0.0))
+        bankroll = float(config.get("virtual_bankroll_usd", 0.0))
+        if fixed_usd <= 0 or bankroll <= 0:
+            return 0.0, 0.0, "Thiếu risk_per_trade_usd hoặc virtual_bankroll_usd > 0 cho chế độ fixed_usd"
+        if fixed_usd > bankroll * 0.02 + 1e-9:
+            return 0.0, bankroll, f"Vi phạm Hiến pháp: SL ${fixed_usd:.2f} > 2% Tổng vốn thực ${bankroll:,.2f}"
+        max_coll_pct = float(config.get("max_collateral_risk_pct", 8.0)) / 100.0
+        max_coll_usd = broker_base * max_coll_pct
+        budget = min(fixed_usd * mult, max_coll_usd)
+        if budget <= 0:
+            return 0.0, bankroll, "Vốn ký quỹ sàn quá thấp so với max_collateral_risk_pct"
+        return round(budget, 2), bankroll, None
+
+    risk_pct = (float(config.get("rui_ro_toi_da_moi_lenh_phan_tram", 1.0)) / 100.0) * mult
+    return round(broker_base * risk_pct, 2), broker_base, None
+
+
 def calc_dual_conservative_lot(
     equity_usd: float,
     risk_pct: float,
@@ -105,11 +156,17 @@ def calc_dual_conservative_lot(
     volume_min: float = 0.01,
     cost_usd_per_lot: float = 0.0,
     quote_to_usd: float = 1.0,
+    risk_usd_override: float | None = None,
 ) -> tuple[float, float]:
     """Chuẩn Bài 18 Trade Lab: Tính lot bằng CẢ 2 CÁCH (Lab & Broker), lấy min(..., max_lot_cap), làm tròn XUỐNG."""
+    risk_usd = float(risk_usd_override) if risk_usd_override is not None else float(equity_usd) * float(risk_pct)
+    if risk_usd <= 0:
+        return 0.0, 0.0
+    eff_eq = equity_usd if equity_usd > 0 else risk_usd
+    eff_pct = risk_usd / eff_eq
     lot_lab = calc_lot_lab(
-        equity_usd,
-        risk_pct,
+        eff_eq,
+        eff_pct,
         entry_live,
         stop,
         contract_size,
@@ -117,7 +174,6 @@ def calc_dual_conservative_lot(
         min_lot=volume_min,
         quote_to_usd=quote_to_usd,
     )
-    risk_usd = equity_usd * risk_pct
     lot_broker, _ = calc_lot_broker(
         risk_usd=risk_usd,
         sl_distance_price=abs(entry_live - stop),

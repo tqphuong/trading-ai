@@ -18,6 +18,13 @@ class AccountInfo:
     equity: float
     login: int = 9990001
     currency: str = "USD"
+    margin: float = 0.0
+    margin_free: float | None = None
+    leverage: int = 100
+
+    def __post_init__(self) -> None:
+        if self.margin_free is None:
+            self.margin_free = max(0.0, float(self.equity) - float(self.margin))
 
 
 @dataclass
@@ -212,6 +219,16 @@ class PaperMT5Adapter:
         if float(request.get("volume", 0)) < self.symbols[request["symbol"]].volume_min:
             return OrderResult(retcode=10014, comment="Invalid volume")
         return OrderResult(retcode=0, comment="Done")
+
+    def order_calc_margin(self, action: int, symbol: str, volume: float, price: float) -> float | None:
+        info = self.symbols.get(symbol)
+        if info is None or volume <= 0 or price <= 0:
+            return None
+        lev = max(1, int(getattr(self.account, "leverage", 100) or 100))
+        notional = float(volume) * float(info.trade_contract_size) * float(price)
+        if symbol.upper().startswith("USD"):
+            notional = float(volume) * float(info.trade_contract_size)
+        return round(notional / lev, 2)
 
     def order_send(self, request: dict[str, Any]) -> OrderResult | None:
         self.order_send_calls += 1

@@ -119,10 +119,15 @@ def evaluate_cro_verdict(
     iv_annual: float | None = None,
     expected_hold_days: int = 5,
     atr_current: float | None = None,
+    risk_usd_override: float | None = None,
+    bankroll_usd: float | None = None,
 ) -> RiskVerdict:
-    """Agent 5 (CRO) — Thẩm định rủi ro 5 tầng độc lập trước khi đề xuất được vào Tường lửa #2."""
+    """Agent 5 (CRO) — Thẩm định rủi ro 5 tầng độc lập trước khi đề xuất được vào Tường lửa #2.
+    Hỗ trợ đồng thời chế độ % vốn MT5 và chế độ Vốn Tách Biệt (`risk_usd_override` + `bankroll_usd`).
+    """
     reasons: list[str] = []
-    if equity_usd <= 0 or high_water_mark_usd <= 0:
+    risk_basis_usd = max(float(equity_usd), float(bankroll_usd or 0.0))
+    if equity_usd <= 0 or high_water_mark_usd <= 0 or risk_basis_usd <= 0:
         return RiskVerdict("VETO", 0.0, 0.0, 0.0, 0.0, ["Equity hoặc High-Water Mark không hợp lệ"])
 
     # Tầng 1a: Kill Switch lỗ ngày
@@ -133,8 +138,8 @@ def evaluate_cro_verdict(
             [f"KILL SWITCH: Lỗ ngày {daily_pnl_pct:.2%} vượt ngưỡng -{daily_limit:.2%}"],
         )
 
-    # Tầng 1b: Phanh Drawdown 3 nấc
-    dd = max(0.0, (high_water_mark_usd - equity_usd) / high_water_mark_usd)
+    # Tầng 1b: Phanh Drawdown 3 nấc (tính trên risk_basis_usd để hỗ trợ Capped Broker Collateral!)
+    dd = max(0.0, (high_water_mark_usd - risk_basis_usd) / high_water_mark_usd)
     dd_mult = 0.0
     dd_tier = "halt"
     for tier in policy.get("drawdown_brake_tiers", []):
@@ -148,7 +153,10 @@ def evaluate_cro_verdict(
             [f"KILL SWITCH DRAWDOWN: Sụt vốn {dd:.2%} chạm ngưỡng dừng 15% ({dd_tier})"],
         )
 
-    base_risk = min(float(policy.get("base_risk_pct", 0.01)), float(policy.get("max_risk_pct_hard_cap", 0.01)))
+    if risk_usd_override is not None and risk_usd_override > 0:
+        base_risk = min(float(risk_usd_override) / risk_basis_usd, float(policy.get("max_risk_pct_hard_cap", 0.01)) * 2.0)
+    else:
+        base_risk = min(float(policy.get("base_risk_pct", 0.01)), float(policy.get("max_risk_pct_hard_cap", 0.01)))
     mult = dd_mult
     if dd_mult < 1.0:
         reasons.append(f"Phanh Drawdown nấc '{dd_tier}' (DD={dd:.2%}): hạ hệ số rủi ro còn {dd_mult:.2f}×")
@@ -203,15 +211,14 @@ def evaluate_cro_verdict(
                 )
 
     # Tầng 4: Kiểm trần đòn bẩy hiệu dụng (Effective Leverage <= max_effective_leverage)
-    # - Nếu đòn bẩy vượt quá 2× trần hoặc danh mục đã đầy đòn bẩy -> VETO cứng.
-    # - Nếu hơi vượt trần (vd cặp FX D1 ở 3.17× vs trần 3.0×) -> tự co `mult` về đúng trần <= 3.0× (APPROVE_REDUCED)!
+    # - Tính trên tổng vốn thực (`risk_basis_usd`), nên $500 trên sàn với $20 SL trên tổng vốn $2,000 không bị chặn nhầm!
     max_lev = float(limits.get("max_effective_leverage", 3.0))
     existing_notional = sum(float(p.get("notional_usd", 0.0)) for p in open_positions)
-    est_prop_notional = (equity_usd * proposed_risk_pct) * (entry / max(sl_dist, 1e-9)) if sl_dist > 0 else 0.0
-    eff_lev = (existing_notional + est_prop_notional) / equity_usd
+    est_prop_notional = (risk_basis_usd * proposed_risk_pct) * (entry / max(sl_dist, 1e-9)) if sl_dist > 0 else 0.0
+    eff_lev = (existing_notional + est_prop_notional) / risk_basis_usd
     if eff_lev > max_lev + 1e-9:
-        remaining_notional = max_lev * equity_usd - existing_notional
-        if remaining_notional <= 0.1 * equity_usd or eff_lev > max_lev * 2.0 or est_prop_notional <= 0:
+        remaining_notional = max_lev * risk_basis_usd - existing_notional
+        if remaining_notional <= 0.1 * risk_basis_usd or eff_lev > max_lev * 2.0 or est_prop_notional <= 0:
             return RiskVerdict(
                 "VETO", 0.0, total_heat, worst_cluster, 0.0,
                 [f"Vượt trần đòn bẩy hiệu dụng (Tầng 4): {eff_lev:.2f}× > trần {max_lev:.2f}×"],

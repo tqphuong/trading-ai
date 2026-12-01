@@ -203,7 +203,7 @@ def test_audit_dual_schedule_weekend_btc_only_and_stale_limits(tmp_path):
     s_sat = council.run_cycle(ohlc_map, now_utc=sat_utc)
     assert not s_sat["trad_market_open"]
     assert s_sat["agent2_new_bar_proposals"] == 1
-    assert s_sat["outcomes"][0]["file"].endswith("_BTCUSD.json")
+    assert s_sat["outcomes"][0]["file"].endswith("_BTCUSD_D1.json")
 
 
 def test_audit_corrupt_state_files_fail_closed_with_stop(tmp_path):

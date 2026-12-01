@@ -331,7 +331,7 @@ def run_ten_pre_trade_gates(
     if open_cnt >= int(config.get("so_vi_the_toi_da", 1)):
         reasons.append(f"[Cổng 7] Đã có {open_cnt} vị thế mở của hệ thống (trần {config['so_vi_the_toi_da']})")
 
-    # Cổng 8: Trần lỗ trong ngày (-2% so với equity đầu ngày giờ VN — Fail-Closed nếu state hỏng)
+    # Cổng 8: Trần lỗ trong ngày (-2% so với equity đầu ngày giờ VN — tính trên Bankroll thực nếu dùng fixed_usd)
     try:
         day_start_eq = get_or_init_day_start_equity(
             float(acc.equity), equity_day_file, now_ict=ref_ict, stop_file=stop_file
@@ -340,8 +340,11 @@ def run_ten_pre_trade_gates(
         return GateCheckResult(False, reasons + [f"[Cổng 8] {exc}"])
 
     max_daily_loss = float(config.get("tran_lo_ngay_phan_tram", 2.0)) / 100.0
-    if day_start_eq > 0 and (day_start_eq - float(acc.equity)) >= day_start_eq * max_daily_loss:
-        reasons.append(f"[Cổng 8] Chạm trần lỗ ngày -{max_daily_loss:.1%}: chặn lệnh mới đến hết ngày")
+    is_fixed_mode = str(config.get("risk_mode", "pct_equity")).lower() == "fixed_usd"
+    bankroll_cfg = float(config.get("virtual_bankroll_usd", 0.0)) if is_fixed_mode else 0.0
+    loss_denom = max(day_start_eq, bankroll_cfg) if is_fixed_mode and bankroll_cfg > 0 else day_start_eq
+    if loss_denom > 0 and (day_start_eq - float(acc.equity)) >= loss_denom * max_daily_loss:
+        reasons.append(f"[Cổng 8] Chạm trần lỗ ngày -{max_daily_loss:.1%} (trên ${loss_denom:,.0f}): chặn lệnh mới đến hết ngày")
 
     # Cổng 9: Khung giờ tránh tin & khung giờ giãn spread đổi ngày (04:00-06:00 VN)
     combined_news = list(config.get("khung_tranh_tin_ict", [])) + list(news_windows_ict or [])
@@ -352,7 +355,7 @@ def run_ten_pre_trade_gates(
     ):
         reasons.append("[Cổng 9] Đang trong khung giờ chuyển ngày giãn spread (04:00-06:00 VN)")
 
-    # Cổng 10: Trần số lệnh/ngày & Tính lot bảo thủ 2 cách (có cộng đệm spread vào chi phí mỗi lot!)
+    # Cổng 10: Trần số lệnh/ngày, Tính lot bảo thủ 2 cách (hỗ trợ Fixed USD $20 + Collateral Cap) & Free Margin Guard!
     if orders_sent_today >= int(config.get("tran_lenh_moi_ngay", 3)):
         reasons.append(f"[Cổng 10] Đã đủ trần {config['tran_lenh_moi_ngay']} lệnh trong ngày")
 
@@ -360,8 +363,15 @@ def run_ten_pre_trade_gates(
         reasons.append("[Cổng 10] CRO risk_multiplier <= 0 (VETO)")
         return GateCheckResult(False, reasons, broker_symbol=ma_broker, live_price=live_price, live_spread=live_spread)
 
-    base_equity = min(float(acc.balance), float(acc.equity))
-    risk_pct = (float(config.get("rui_ro_toi_da_moi_lenh_phan_tram", 1.0)) / 100.0) * min(1.0, cro_risk_multiplier)
+    risk_budget_usd, eff_bankroll, budget_err = sizing.resolve_risk_budget(
+        broker_equity_usd=float(acc.equity),
+        broker_balance_usd=float(acc.balance),
+        config=config,
+        cro_risk_multiplier=cro_risk_multiplier,
+    )
+    if budget_err:
+        return GateCheckResult(False, reasons + [f"[Cổng 10] {budget_err}"], broker_symbol=ma_broker, live_price=live_price, live_spread=live_spread)
+
     tick_size = float(getattr(info, "trade_tick_size", 0.0) or getattr(info, "point", 0.01))
     tick_val_loss = float(getattr(info, "trade_tick_value_loss", 0.0) or (tick_size * contract_size))
     vol_step = float(getattr(info, "volume_step", 0.01) or 0.01)
@@ -372,16 +382,14 @@ def run_ten_pre_trade_gates(
     if cur_prof == "USD" or (not cur_prof and not ma.upper().startswith("USD")):
         quote_to_usd = 1.0
     elif cur_base == "USD" or ma.upper().startswith("USD"):
-        # Quy đổi bảo thủ quote -> USD cho USDJPY / USDCHF / USDCAD (chia cho min(entry, sl))
         quote_to_usd = 1.0 / max(min(live_price, sl), 1e-9)
     else:
-        # Cặp chéo không chứa USD: suy ra từ tick_value_loss thực tế của broker
         quote_to_usd = tick_val_loss / max(tick_size * contract_size, 1e-12)
 
     try:
         lot, risk_usd = sizing.calc_dual_conservative_lot(
-            equity_usd=base_equity,
-            risk_pct=risk_pct,
+            equity_usd=eff_bankroll,
+            risk_pct=risk_budget_usd / max(eff_bankroll, 1.0),
             entry_live=live_price,
             stop=sl,
             contract_size=contract_size,
@@ -392,12 +400,24 @@ def run_ten_pre_trade_gates(
             volume_min=vol_min,
             cost_usd_per_lot=spread_cost_usd_per_lot,
             quote_to_usd=quote_to_usd,
+            risk_usd_override=risk_budget_usd,
         )
     except ValueError as exc:
         return GateCheckResult(False, reasons + [f"[Cổng 10] Lỗi tính lot: {exc}"])
 
     if lot < vol_min or lot <= 0.0:
-        reasons.append(f"[Cổng 10] Lot tính ra ({lot}) dưới mức tối thiểu {vol_min} (ngân sách rủi ro không đủ)")
+        reasons.append(f"[Cổng 10] Lot tính ra ({lot}) dưới mức tối thiểu {vol_min} (ngân sách ${risk_budget_usd:.2f} không đủ)")
+    else:
+        # Cổng 10b — Margin Guard (Cực kỳ quan trọng khi chạy vốn ký quỹ thấp $500!)
+        free_margin = getattr(acc, "margin_free", None)
+        if free_margin is not None and hasattr(mt5_adapter, "order_calc_margin"):
+            o_type = mt5_adapter.ORDER_TYPE_BUY if chieu == "MUA" else mt5_adapter.ORDER_TYPE_SELL
+            req_margin = mt5_adapter.order_calc_margin(o_type, ma_broker, lot, live_price)
+            mult_m = float(config.get("min_free_margin_multiplier", 2.0))
+            if req_margin is not None and float(free_margin) < float(req_margin) * mult_m + risk_usd:
+                reasons.append(
+                    f"[Cổng 10] Không đủ Free Margin (${float(free_margin):.2f} < {mult_m:.1f}×margin ${float(req_margin):.2f} + SL ${risk_usd:.2f})"
+                )
 
     if reasons:
         return GateCheckResult(
