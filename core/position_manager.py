@@ -63,9 +63,17 @@ def register_opened_trade(
     risk_usd_initial: float,
     strategy: str,
     exit_mode: str = "be_2r",
+    timeframe: str = "D1",
+    max_hold_bars: int | None = None,
 ) -> None:
     meta = _load_meta(meta_path)
     r_dist = abs(float(entry) - float(sl_initial))
+    tf_up = str(timeframe or "D1").upper()
+    if max_hold_bars is None:
+        if exit_mode == "mean_revert_mid":
+            max_hold_bars = 8 if tf_up == "H4" else 5
+        elif exit_mode == "partial_tp_1r":
+            max_hold_bars = 14 if tf_up == "H4" else 8
     meta[str(ticket)] = {
         "ticket": int(ticket),
         "proposal_id": str(proposal_id),
@@ -80,9 +88,14 @@ def register_opened_trade(
         "risk_usd_initial": round(max(float(risk_usd_initial), 0.01), 2),
         "strategy": str(strategy),
         "exit_mode": str(exit_mode),
+        "timeframe": tf_up,
         "be_done": False,
+        "partial_done": False,
         "trail_count": 0,
         "last_trail_bar": None,
+        "bars_held": 0,
+        "last_bar_counted": None,
+        "max_hold_bars": max_hold_bars,
         "r_current": 0.0,
         "opened_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "closed": False,
@@ -126,6 +139,7 @@ def sync_and_manage_positions(
     strategy_matrix: dict[str, list[dict[str, Any]]] | None = None,
     log_flow_fn: Callable[[str, str, str], None] | None = None,
     notify_fn: Callable[[str], None] | None = None,
+    ohlc_h4_map: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Quản lý toàn bộ vị thế đang mở của Hội đồng (be_2r / day_trail) & tự ghi sổ R khi vị thế đóng."""
     meta_path = state_dir / "trade_meta.json"
@@ -207,6 +221,23 @@ def sync_and_manage_positions(
 
         emode = str(m.get("exit_mode", "be_2r"))
         pid = str(m.get("proposal_id", tk))
+        can = str(m.get("canonical", p.symbol))
+        tf_pos = str(m.get("timeframe", "D1")).upper()
+        df_tf = (ohlc_h4_map or {}).get(can) if tf_pos == "H4" else ohlc_map.get(can)
+        if df_tf is None or len(df_tf) < 20:
+            df_tf = ohlc_map.get(can)
+
+        # Cập nhật số nến đã đóng kể từ khi giữ lệnh (phục vụ Vertical Barrier / Time-Stop)
+        if df_tf is not None and not df_tf.empty:
+            cur_bar_id = str(df_tf.index[-1])
+            prev_counted = m.get("last_bar_counted")
+            if prev_counted is None:
+                m["last_bar_counted"] = cur_bar_id
+                changed = True
+            elif cur_bar_id != prev_counted:
+                m["last_bar_counted"] = cur_bar_id
+                m["bars_held"] = int(m.get("bars_held", 0)) + 1
+                changed = True
 
         # Luật 1: be_2r — khi lãi live >= +2.0R -> dời SL lên entry + 0.05R (hòa vốn dương nhẹ bù spread/swap)
         if emode in ("be_2r", "day_trail") and not m.get("be_done") and r_now >= 2.0:
@@ -223,7 +254,6 @@ def sync_and_manage_positions(
 
         # Luật 2: day_trail — chạy 1 lần/ngày sau mỗi nến D1 đóng khi đang lãi >= +1.5R
         if emode == "day_trail" and r_now >= 1.5:
-            can = str(m.get("canonical", p.symbol))
             df = ohlc_map.get(can)
             if df is not None and len(df) >= 20:
                 bar_id = str(df.index[-1])
@@ -248,6 +278,115 @@ def sync_and_manage_positions(
                             if notify_fn:
                                 notify_fn(f"Quản lý lệnh DAY-TRAIL (+{r_now:.2f}R): {detail}")
 
+        # Luật 3: partial_tp_1r — chốt 50% ở +1.0R & kéo BE, phần còn lại trail theo nến đóng
+        if emode == "partial_tp_1r":
+            if not m.get("partial_done"):
+                info = mt5_adapter.symbol_info(str(p.symbol))
+                vol_min = float(getattr(info, "volume_min", 0.01) or 0.01) if info else 0.01
+                vol_step = float(getattr(info, "volume_step", 0.01) or 0.01) if info else 0.01
+                cur_vol = float(getattr(p, "volume", 0.0) or 0.0)
+                if cur_vol >= 2.0 * vol_min - 1e-9 and r_now >= 1.0:
+                    half_steps = int(((cur_vol * 0.5) + 1e-9) // vol_step)
+                    half_vol = round(half_steps * vol_step, 4)
+                    if half_vol >= vol_min - 1e-9 and (cur_vol - half_vol) >= vol_min - 1e-9:
+                        ok_cls, cls_detail = execution_mt5.send_demo_position_close(
+                            mt5_adapter, p, close_volume=half_vol, config=nguong, reason="ptp1r"
+                        )
+                        if ok_cls:
+                            m["partial_done"] = True
+                            changed = True
+                            actions.append({"ticket": int(tk), "action": "PARTIAL_TP_1R", "detail": cls_detail})
+                            if log_flow_fn:
+                                log_flow_fn(pid, "PARTIAL_TP_1R", cls_detail)
+                            if notify_fn:
+                                notify_fn(f"Chốt 50% (+{r_now:.2f}R): {cls_detail}")
+                            if not m.get("be_done"):
+                                be_sl = (entry + 0.05 * r_dist) if is_buy else (entry - 0.05 * r_dist)
+                                ok_be, be_det = execution_mt5.send_demo_sltp_modify(mt5_adapter, p, new_sl=be_sl)
+                                if ok_be:
+                                    m["be_done"] = True
+                                    actions.append({"ticket": int(tk), "action": "BE_1R", "detail": be_det})
+                elif cur_vol < 2.0 * vol_min - 1e-9 and not m.get("be_done") and r_now >= 1.2:
+                    be_sl = (entry + 0.05 * r_dist) if is_buy else (entry - 0.05 * r_dist)
+                    ok_be, be_det = execution_mt5.send_demo_sltp_modify(mt5_adapter, p, new_sl=be_sl)
+                    if ok_be:
+                        m["be_done"] = True
+                        changed = True
+                        actions.append({"ticket": int(tk), "action": "EARLY_BE_12R", "detail": be_det})
+                        if log_flow_fn:
+                            log_flow_fn(pid, "EARLY_BE_12R", be_det)
+                        if notify_fn:
+                            notify_fn(f"Kéo hòa vốn sớm 1.2R (lot nhỏ không chia đôi): {be_det}")
+
+            if m.get("be_done") and r_now >= 1.5 and df_tf is not None and len(df_tf) >= 20:
+                bar_id = str(df_tf.index[-1])
+                if bar_id != m.get("last_trail_bar"):
+                    atr = _atr14_last(df_tf)
+                    if atr:
+                        last_low = float(df_tf["low"].iloc[-1])
+                        last_high = float(df_tf["high"].iloc[-1])
+                        if is_buy:
+                            cand_sl = max(entry + 0.05 * r_dist, last_low - 0.10 * atr)
+                        else:
+                            cand_sl = min(entry - 0.05 * r_dist, last_high + 0.10 * atr)
+                        ok_tr, tr_det = execution_mt5.send_demo_sltp_modify(mt5_adapter, p, new_sl=cand_sl)
+                        m["last_trail_bar"] = bar_id
+                        changed = True
+                        if ok_tr:
+                            m["trail_count"] = int(m.get("trail_count", 0)) + 1
+                            actions.append({"ticket": int(tk), "action": "PARTIAL_TRAIL", "detail": tr_det})
+                            if log_flow_fn:
+                                log_flow_fn(pid, "TRAIL_OK", tr_det)
+
+        # Luật 4: mean_revert_mid — BE ở +0.9R và chốt hồi quy khi giá đóng qua EMA10 / SMA20
+        if emode == "mean_revert_mid":
+            if not m.get("be_done") and r_now >= 0.9:
+                be_sl = (entry + 0.05 * r_dist) if is_buy else (entry - 0.05 * r_dist)
+                ok_be, be_det = execution_mt5.send_demo_sltp_modify(mt5_adapter, p, new_sl=be_sl)
+                if ok_be:
+                    m["be_done"] = True
+                    changed = True
+                    actions.append({"ticket": int(tk), "action": "MR_BE", "detail": be_det})
+            if df_tf is not None and len(df_tf) >= 20 and r_now >= 0.15:
+                c_series = df_tf["close"].astype(float)
+                if str(m.get("strategy", "")) == "connors_rsi2_pullback":
+                    mid_target = float(c_series.ewm(span=10, adjust=False).mean().iloc[-1])
+                else:
+                    mid_target = float(c_series.rolling(20).mean().iloc[-1])
+                last_close = float(c_series.iloc[-1])
+                hit_mid = (is_buy and last_close >= mid_target) or ((not is_buy) and last_close <= mid_target)
+                if hit_mid:
+                    ok_mr, mr_det = execution_mt5.send_demo_position_close(
+                        mt5_adapter, p, config=nguong, reason="mrmid"
+                    )
+                    if ok_mr:
+                        actions.append({"ticket": int(tk), "action": "MEAN_REVERT_EXIT", "detail": mr_det})
+                        if log_flow_fn:
+                            log_flow_fn(pid, "MEAN_REVERT_EXIT", mr_det)
+                        if notify_fn:
+                            notify_fn(f"Chốt hồi quy Mean-Revert (+{r_now:.2f}R): {mr_det}")
+                        continue
+
+        # Luật 5: Time-Stop (Vertical Barrier) — đóng giải phóng vốn/né swap nếu nằm ì quá số nến
+        max_hold = m.get("max_hold_bars")
+        if (
+            emode in ("partial_tp_1r", "mean_revert_mid")
+            and max_hold is not None
+            and int(m.get("bars_held", 0)) >= int(max_hold)
+            and not m.get("partial_done")
+            and -0.35 <= r_now <= 0.45
+        ):
+            ok_ts, ts_det = execution_mt5.send_demo_position_close(
+                mt5_adapter, p, config=nguong, reason="timestop"
+            )
+            if ok_ts:
+                actions.append({"ticket": int(tk), "action": "TIME_STOP", "detail": ts_det})
+                if log_flow_fn:
+                    log_flow_fn(pid, "TIME_STOP", ts_det)
+                if notify_fn:
+                    notify_fn(f"Time-Stop giải phóng slot ({m.get('bars_held')} nến, {r_now:+.2f}R): {ts_det}")
+                continue
+
     # 3. Auto-Journal: phát hiện vị thế trong trade_meta vừa đóng -> ghi R thực tế vào journal/r-lenh.csv!
     journaled = 0
     closed_candidates = [tk for tk, m in meta.items() if not m.get("closed") and tk not in open_by_ticket]
@@ -267,6 +406,7 @@ def sync_and_manage_positions(
                 )
                 or (
                     str(getattr(d, "comment", "")).startswith(f"ai-{pid}-close")
+                    or str(getattr(d, "comment", "")).startswith(f"ai-{pid}-partial")
                 )
                 or (
                     getattr(d, "magic", None) == magic

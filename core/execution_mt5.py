@@ -80,6 +80,8 @@ class DealInfo:
     comment: str
     time: int
     profit: float = 0.0
+    position_id: int = 0
+    entry: int = 0
 
 
 @dataclass
@@ -243,6 +245,53 @@ class PaperMT5Adapter:
                     self._save_state()
                     return OrderResult(retcode=self.TRADE_RETCODE_DONE, comment="SLTP modified", order=pos_ticket)
             return OrderResult(retcode=10013, comment="Position not found")
+        if request.get("action") == self.TRADE_ACTION_DEAL and int(request.get("position", 0) or 0) > 0:
+            pos_ticket = int(request["position"])
+            for idx, p in enumerate(self._positions):
+                if p.ticket == pos_ticket:
+                    info = self.symbols[p.symbol]
+                    tick = self.ticks[p.symbol]
+                    close_vol = round(min(float(request.get("volume", p.volume)), p.volume), 4)
+                    if close_vol <= 0:
+                        return OrderResult(retcode=10014, comment="Invalid close volume")
+                    close_px = tick.bid if p.type == self.ORDER_TYPE_BUY else tick.ask
+                    pnl = (
+                        (close_px - p.price_open) if p.type == self.ORDER_TYPE_BUY else (p.price_open - close_px)
+                    ) * close_vol * info.trade_contract_size
+                    self.account.balance = round(self.account.balance + pnl, 2)
+                    rem_vol = round(p.volume - close_vol, 4)
+                    deal_tk = self._next_ticket
+                    self._next_ticket += 1
+                    is_partial = rem_vol > 1e-6
+                    suffix = "-partial" if is_partial else "-close"
+                    self._deals.append(
+                        DealInfo(
+                            ticket=deal_tk,
+                            symbol=p.symbol,
+                            volume=close_vol,
+                            price=close_px,
+                            magic=p.magic,
+                            comment=f"{p.comment}{suffix}",
+                            time=int(time.time()),
+                            profit=round(pnl, 2),
+                            position_id=p.ticket,
+                            entry=1,
+                        )
+                    )
+                    if is_partial:
+                        p.volume = rem_vol
+                    else:
+                        self._positions.pop(idx)
+                    self._update_mtm_and_server_stops(p.symbol, tick.bid, tick.ask)
+                    self._save_state()
+                    return OrderResult(
+                        retcode=self.TRADE_RETCODE_DONE,
+                        comment="Partial close" if is_partial else "Position closed",
+                        order=pos_ticket,
+                        deal=deal_tk,
+                        price=close_px,
+                    )
+            return OrderResult(retcode=10013, comment="Position not found")
         sym = request["symbol"]
         tick = self.ticks[sym]
         is_buy = request["type"] == self.ORDER_TYPE_BUY
@@ -288,7 +337,10 @@ class PaperMT5Adapter:
                     pnl = (close_px - p.price_open) * p.volume * info.trade_contract_size
                     self.account.balance = round(self.account.balance + pnl, 2)
                     self._deals.append(
-                        DealInfo(self._next_ticket, p.symbol, p.volume, close_px, p.magic, p.comment + "-close", int(time.time()), round(pnl, 2))
+                        DealInfo(
+                            self._next_ticket, p.symbol, p.volume, close_px, p.magic, p.comment + "-close",
+                            int(time.time()), round(pnl, 2), position_id=p.ticket, entry=1,
+                        )
                     )
                     self._next_ticket += 1
                     continue
@@ -297,7 +349,10 @@ class PaperMT5Adapter:
                     pnl = (p.price_open - close_px) * p.volume * info.trade_contract_size
                     self.account.balance = round(self.account.balance + pnl, 2)
                     self._deals.append(
-                        DealInfo(self._next_ticket, p.symbol, p.volume, close_px, p.magic, p.comment + "-close", int(time.time()), round(pnl, 2))
+                        DealInfo(
+                            self._next_ticket, p.symbol, p.volume, close_px, p.magic, p.comment + "-close",
+                            int(time.time()), round(pnl, 2), position_id=p.ticket, entry=1,
+                        )
                     )
                     self._next_ticket += 1
                     continue
@@ -504,3 +559,66 @@ def send_demo_sltp_modify(
     if getattr(res, "retcode", None) == getattr(mt5_adapter, "TRADE_RETCODE_DONE", 10009):
         return True, f"ticket={position.ticket} {sym} SL {cur_sl} -> {norm_sl}"
     return False, f"SLTP modify bị từ chối: retcode={getattr(res, 'retcode', None)} {getattr(res, 'comment', '')}"
+
+
+def send_demo_position_close(
+    mt5_adapter: Any,
+    position: Any,
+    close_volume: float | None = None,
+    config: dict[str, Any] | None = None,
+    reason: str = "",
+) -> tuple[bool, str]:
+    """Đóng toàn bộ hoặc đóng 1 phần (Partial TP) một vị thế MT5 DEMO đang mở (Fail-Closed)."""
+    acc = mt5_adapter.account_info()
+    if acc is None or getattr(acc, "trade_mode", None) != mt5_adapter.ACCOUNT_TRADE_MODE_DEMO:
+        return False, "FAIL-CLOSED: Không phải tài khoản MT5 DEMO khi đóng vị thế"
+
+    sym = str(position.symbol)
+    info = mt5_adapter.symbol_info(sym)
+    tick = mt5_adapter.symbol_info_tick(sym)
+    if info is None or tick is None:
+        return False, f"Không đọc được symbol_info/tick cho {sym}"
+
+    pos_vol = float(getattr(position, "volume", 0.0) or 0.0)
+    vol_min = float(getattr(info, "volume_min", 0.01) or 0.01)
+    vol_step = float(getattr(info, "volume_step", 0.01) or 0.01)
+    if pos_vol <= 0:
+        return False, "Khối lượng vị thế <= 0"
+
+    if close_volume is None or close_volume >= pos_vol - 1e-6:
+        vol_to_close = pos_vol
+        is_partial = False
+    else:
+        steps = int((float(close_volume) + 1e-9) // vol_step)
+        vol_to_close = round(steps * vol_step, 4)
+        rem_vol = round(pos_vol - vol_to_close, 4)
+        if vol_to_close < vol_min - 1e-9 or rem_vol < vol_min - 1e-9:
+            return False, f"Khối lượng {pos_vol} không đủ chia chốt 1 phần theo volume_min={vol_min}"
+        is_partial = True
+
+    is_buy = int(getattr(position, "type", 0)) == getattr(mt5_adapter, "ORDER_TYPE_BUY", 0)
+    close_type = mt5_adapter.ORDER_TYPE_SELL if is_buy else mt5_adapter.ORDER_TYPE_BUY
+    close_px = normalize_price(float(tick.bid if is_buy else tick.ask), info)
+    cfg = config or {}
+    filling = resolve_filling_mode(mt5_adapter, info, preferred=str(cfg.get("kieu_khop", "IOC")))
+
+    request = {
+        "action": mt5_adapter.TRADE_ACTION_DEAL,
+        "position": int(position.ticket),
+        "symbol": sym,
+        "volume": float(vol_to_close),
+        "type": close_type,
+        "price": close_px,
+        "deviation": int(cfg.get("deviation_point", 20)),
+        "magic": int(cfg.get("magic", getattr(position, "magic", 0))),
+        "comment": f"ai-cls-{reason[:12]}" if reason else "ai-cls",
+        "type_time": getattr(mt5_adapter, "ORDER_TIME_GTC", 0),
+        "type_filling": filling,
+    }
+    res = mt5_adapter.order_send(request)
+    if res is None:
+        return False, f"Close position trả None: {mt5_adapter.last_error()}"
+    if getattr(res, "retcode", None) == getattr(mt5_adapter, "TRADE_RETCODE_DONE", 10009):
+        tag = "PARTIAL_CLOSE" if is_partial else "FULL_CLOSE"
+        return True, f"{tag} ticket={position.ticket} {sym} vol={vol_to_close} px={close_px}"
+    return False, f"Close position bị từ chối: retcode={getattr(res, 'retcode', None)} {getattr(res, 'comment', '')}"

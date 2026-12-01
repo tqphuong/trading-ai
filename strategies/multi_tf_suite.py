@@ -146,7 +146,7 @@ def adx_rsi_reversion_signals(ohlc: pd.DataFrame) -> pd.DataFrame:
         else:
             sides.append(None); sls.append(np.nan); tps.append(np.nan); notes.append("")
 
-    return pd.DataFrame({"side": sides, "sl": sls, "tp": tps, "atr14": atr14.values, "note": notes}, index=ohlc.index)
+    return pd.DataFrame({"side": sides, "sl": sls, "tp": tps, "atr14": atr14.values, "note": notes, "mid_target": mid.values}, index=ohlc.index)
 
 
 def session_break_h4_signals(ohlc: pd.DataFrame) -> pd.DataFrame:
@@ -202,6 +202,165 @@ def session_break_h4_signals(ohlc: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"side": sides, "sl": sls, "tp": tps, "atr14": atr14.values, "note": notes}, index=ohlc.index)
 
 
+def kaufman_er(close: pd.Series, period: int = 20) -> pd.Series:
+    """Kaufman Efficiency Ratio (ER) thuần nhân quả đo độ mượt của xu hướng (0 = nhiễu, 1 = thẳng)."""
+    change = (close - close.shift(period)).abs()
+    volatility = close.diff().abs().rolling(period).sum()
+    return (change / volatility.replace(0.0, np.nan)).clip(0.0, 1.0).fillna(0.0)
+
+
+def connors_rsi2_pullback_signals(ohlc: pd.DataFrame) -> pd.DataFrame:
+    """Họ Trend-Aligned Mean Reversion (Larry Connors RSI(2) Pullback, 100% nhân quả):
+    - Chỉ BUY khi Close > EMA200 (xu hướng lớn tăng) + RSI(2) < 10 + Close < EMA10 (kéo ngược quá bán).
+    - Chỉ SELL khi Close < EMA200 (xu hướng lớn giảm) + RSI(2) > 90 + Close > EMA10 (hồi quá mua).
+    - Chốt mục tiêu tại đường trung bình ngắn hạn EMA10 (`mid_target`) hoặc 1.2R, SL = 1.5*ATR14.
+    """
+    c = ohlc["close"]
+    ema200 = _ema(c, 200)
+    ema10 = _ema(c, 10)
+    rsi2 = _rsi(c, 2)
+    atr14 = _atr(ohlc, 14)
+
+    sides: list[str | None] = []
+    sls: list[float] = []
+    tps: list[float] = []
+    notes: list[str] = []
+
+    for i in range(len(ohlc)):
+        if i < 205 or pd.isna(atr14.iloc[i]) or pd.isna(ema200.iloc[i]) or pd.isna(ema10.iloc[i]):
+            sides.append(None); sls.append(np.nan); tps.append(np.nan); notes.append("")
+            continue
+        a = float(atr14.iloc[i])
+        if a <= 0:
+            sides.append(None); sls.append(np.nan); tps.append(np.nan); notes.append("")
+            continue
+
+        c_now = float(c.iloc[i])
+        e200 = float(ema200.iloc[i])
+        e10 = float(ema10.iloc[i])
+        r2 = float(rsi2.iloc[i])
+
+        if c_now > e200 and r2 < 10.0 and c_now < e10:
+            sl = c_now - 1.5 * a
+            tp = c_now + 1.2 * (c_now - sl)
+            sides.append("BUY"); sls.append(sl); tps.append(tp)
+            notes.append(f"Connors RSI2 Pullback BUY: Close>{e200:.4f} (EMA200), RSI2={r2:.1f}<10 dưới EMA10 {e10:.4f}")
+        elif c_now < e200 and r2 > 90.0 and c_now > e10:
+            sl = c_now + 1.5 * a
+            tp = c_now - 1.2 * (sl - c_now)
+            sides.append("SELL"); sls.append(sl); tps.append(tp)
+            notes.append(f"Connors RSI2 Pullback SELL: Close<{e200:.4f} (EMA200), RSI2={r2:.1f}>90 trên EMA10 {e10:.4f}")
+        else:
+            sides.append(None); sls.append(np.nan); tps.append(np.nan); notes.append("")
+
+    return pd.DataFrame(
+        {"side": sides, "sl": sls, "tp": tps, "atr14": atr14.values, "note": notes, "mid_target": ema10.values},
+        index=ohlc.index,
+    )
+
+
+TREND_BREAKOUT_STRATEGIES = {
+    "pa_d1_ema_pullback",
+    "pa_d1_inside_close",
+    "xau12_donchian_55_20",
+    "kt_ichimoku_cross_d1",
+    "bb_squeeze_break",
+    "session_break_h4",
+}
+
+MEAN_REVERSION_STRATEGIES = {
+    "adx_rsi_reversion",
+    "connors_rsi2_pullback",
+    "pair_zscore",
+}
+
+
+def align_h4_signals_with_d1(
+    sig_h4: pd.DataFrame,
+    ohlc_d1: pd.DataFrame | None,
+    strategy_name: str,
+) -> pd.DataFrame:
+    """Khóa đồng pha H4 thuận xu hướng D1 đã ĐÓNG hoàn toàn (100% Zero Look-Ahead):
+    - Chỉ áp dụng cho các chiến lược Trend/Breakout.
+    - Nến D1 có timestamp D 00:00 UTC chỉ kết thúc vào D+1 00:00 UTC, nên chỉ khả dụng cho H4 từ D+1 00:00 UTC.
+    """
+    if strategy_name not in TREND_BREAKOUT_STRATEGIES or ohlc_d1 is None or len(ohlc_d1) < 55 or sig_h4.empty:
+        return sig_h4
+
+    c_d1 = ohlc_d1["close"]
+    ema50_d1 = _ema(c_d1, 50)
+    raw_trend = np.where(c_d1 > ema50_d1, 1, np.where(c_d1 < ema50_d1, -1, 0))
+    raw_trend[:55] = 0
+
+    d1_idx = pd.to_datetime(ohlc_d1.index, utc=True) + pd.Timedelta(days=1)
+    d1_df = pd.DataFrame({"avail_ts": d1_idx, "d1_trend": raw_trend}).sort_values("avail_ts")
+
+    h4_ts = pd.DataFrame({"h4_ts": pd.to_datetime(sig_h4.index, utc=True)})
+    h4_sorted = h4_ts.sort_values("h4_ts")
+    merged = pd.merge_asof(h4_sorted, d1_df, left_on="h4_ts", right_on="avail_ts", direction="backward")
+    merged.index = h4_sorted.index
+    trend_aligned = merged.reindex(h4_ts.index)["d1_trend"].fillna(0).astype(int).values
+
+    out = sig_h4.copy()
+    sides = out["side"].values.copy()
+    sls = out["sl"].values.copy()
+    tps = out["tp"].values.copy()
+    notes = out["note"].values.copy()
+    for i, s in enumerate(sides):
+        t_dir = int(trend_aligned[i])
+        if (s == "BUY" and t_dir != 1) or (s == "SELL" and t_dir != -1):
+            sides[i] = None
+            sls[i] = np.nan
+            tps[i] = np.nan
+            notes[i] = ""
+    out["side"] = sides
+    out["sl"] = sls
+    out["tp"] = tps
+    out["note"] = notes
+    return out
+
+
+def apply_er_regime_filter(
+    sig_df: pd.DataFrame,
+    ohlc: pd.DataFrame,
+    strategy_name: str,
+    er_period: int = 20,
+    trend_min_er: float = 0.22,
+    mr_max_er: float = 0.35,
+) -> pd.DataFrame:
+    """Bộ lọc chế độ thị trường bằng Kaufman Efficiency Ratio (ER) thuần nhân quả."""
+    if sig_df.empty or len(ohlc) < er_period + 5:
+        return sig_df
+
+    er = kaufman_er(ohlc["close"], period=er_period).reindex(sig_df.index).fillna(0.0).values
+    out = sig_df.copy()
+    sides = out["side"].values.copy()
+    sls = out["sl"].values.copy()
+    tps = out["tp"].values.copy()
+    notes = out["note"].values.copy()
+
+    is_trend = strategy_name in TREND_BREAKOUT_STRATEGIES
+    is_mr = strategy_name in MEAN_REVERSION_STRATEGIES
+    mr_cap = 0.65 if strategy_name == "connors_rsi2_pullback" else mr_max_er
+
+    for i, s in enumerate(sides):
+        if s not in ("BUY", "SELL"):
+            continue
+        er_val = float(er[i])
+        drop = (is_trend and er_val < trend_min_er) or (is_mr and er_val > mr_cap)
+        if drop:
+            sides[i] = None
+            sls[i] = np.nan
+            tps[i] = np.nan
+            notes[i] = ""
+
+    out["side"] = sides
+    out["sl"] = sls
+    out["tp"] = tps
+    out["note"] = notes
+    return out
+
+
 # Hợp nhất toàn bộ Registry Đa-Họ & Đa-Khung (tương thích hoàn toàn với scanner D1 cũ + H4 mới!)
 MULTI_TF_SCANNER_REGISTRY = {
     "pa_d1_ema_pullback": d1_base.pa_d1_ema_pullback_signals,
@@ -211,4 +370,5 @@ MULTI_TF_SCANNER_REGISTRY = {
     "bb_squeeze_break": bb_squeeze_break_signals,
     "adx_rsi_reversion": adx_rsi_reversion_signals,
     "session_break_h4": session_break_h4_signals,
+    "connors_rsi2_pullback": connors_rsi2_pullback_signals,
 }

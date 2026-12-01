@@ -19,6 +19,7 @@ from core import (
     data_audit,
     drift_monitor,
     execution_mt5,
+    news_calendar,
     portfolio_risk,
     position_manager,
     pre_trade_gates,
@@ -29,6 +30,7 @@ from core import (
 from core.pre_trade_gates import append_stop_reason, atomic_write_text, strict_json_loads
 from core.telegram_gate import ApprovalGate, LocalMockApprovalGate, redact_secrets
 from strategies import multi_tf_suite as mtf_strat
+from strategies import pair_zscore_suite
 from strategies import proven_d1_suite as strat
 
 
@@ -96,10 +98,13 @@ class ZeroTrustCouncil:
             try:
                 m_raw = strict_json_loads(matrix_p.read_text(encoding="utf-8-sig"))
                 self.strategy_matrix: dict[str, list[dict[str, Any]]] | None = m_raw.get("approved_matrix")
+                self.symbols_meta: dict[str, dict[str, Any]] = m_raw.get("symbols_meta", {}) or {}
             except Exception:
                 self.strategy_matrix = None
+                self.symbols_meta = {}
         else:
             self.strategy_matrix = None
+            self.symbols_meta = {}
 
         self.flow_log = self.logs_dir / "luong.jsonl"
         self.hwm_file = self.state_dir / "high_water_mark.json"
@@ -376,18 +381,36 @@ class ZeroTrustCouncil:
                             })
                             updated_bars[sym] = bar_id
                     continue
-                specs_by_tf: dict[str, list[tuple[str, Any, str]]] = {}
+                specs_by_tf: dict[str, list[dict[str, Any]]] = {}
                 for sp in approved_specs:
                     tf_k = str(sp.get("timeframe", "D1")).upper()
                     sname = str(sp.get("strategy", ""))
-                    if tf_k in tf_feeds and sname in mtf_strat.MULTI_TF_SCANNER_REGISTRY:
+                    if tf_k in tf_feeds and (sname in mtf_strat.MULTI_TF_SCANNER_REGISTRY or sname == "pair_zscore"):
                         specs_by_tf.setdefault(tf_k, []).append(
-                            (sname, mtf_strat.MULTI_TF_SCANNER_REGISTRY[sname], str(sp.get("exit_mode", "be_2r")))
+                            {
+                                "strategy": sname,
+                                "exit_mode": str(sp.get("exit_mode", "be_2r")),
+                                "pf": float(sp.get("pf", 1.2) or 1.2),
+                                "h4_d1_aligned": bool(sp.get("h4_d1_aligned", False)),
+                                "er_filtered": bool(sp.get("er_filtered", False)),
+                            }
                         )
             else:
                 specs_by_tf = {
-                    "D1": [(sname, fn, "be_2r") for sname, fn in strat.PROVEN_SCANNER_REGISTRY.items()]
+                    "D1": [
+                        {"strategy": sname, "exit_mode": "be_2r", "pf": 1.2, "h4_d1_aligned": False, "er_filtered": False}
+                        for sname in strat.PROVEN_SCANNER_REGISTRY
+                    ]
                 }
+
+            # Tính xu hướng D1 đã đóng gần nhất để kiểm tra đồng thuận khi chấm Confluence H4
+            d1_trend_dir = 0
+            df_d1_ref = ohlc_map.get(sym)
+            if df_d1_ref is not None and len(df_d1_ref) >= 55:
+                ema50_d1 = df_d1_ref["close"].ewm(span=50, adjust=False).mean()
+                c_d1_last = float(df_d1_ref["close"].iloc[-1])
+                e_d1_last = float(ema50_d1.iloc[-1])
+                d1_trend_dir = 1 if c_d1_last > e_d1_last else (-1 if c_d1_last < e_d1_last else 0)
 
             for tf_name, scan_plan in specs_by_tf.items():
                 df = tf_feeds.get(tf_name, {}).get(sym)
@@ -401,46 +424,111 @@ class ZeroTrustCouncil:
                 if skip_already_processed_bars and last_bars.get(bar_key) == bar_id:
                     continue
 
-                fired = False
-                for strat_name, fn, exit_mode in scan_plan:
-                    sig_df = fn(df)
+                er20_last = round(float(mtf_strat.kaufman_er(df["close"], period=20).iloc[-1]), 4)
+                candidates: list[dict[str, Any]] = []
+                for spec in scan_plan:
+                    strat_name = spec["strategy"]
+                    exit_mode = spec["exit_mode"]
+                    if strat_name == "pair_zscore":
+                        peer_sym = pair_zscore_suite.PAIR_BASKETS.get(sym)
+                        peer_df = tf_feeds.get(tf_name, {}).get(peer_sym) if peer_sym else None
+                        sig_df = pair_zscore_suite.pair_zscore_signals(df, peer_df)
+                    elif strat_name in mtf_strat.MULTI_TF_SCANNER_REGISTRY:
+                        sig_df = mtf_strat.MULTI_TF_SCANNER_REGISTRY[strat_name](df)
+                    else:
+                        sig_df = strat.PROVEN_SCANNER_REGISTRY[strat_name](df)
+
+                    if tf_name == "H4" and spec["h4_d1_aligned"] and df_d1_ref is not None:
+                        sig_df = mtf_strat.align_h4_signals_with_d1(sig_df, df_d1_ref, strat_name)
+                    if spec["er_filtered"]:
+                        sig_df = mtf_strat.apply_er_regime_filter(sig_df, df, strat_name)
+
                     last = sig_df.iloc[-1]
                     side = last.get("side")
                     if side in ("BUY", "SELL"):
-                        action = "MUA" if side == "BUY" else "BAN"
-                        raw_entry = float(df["close"].iloc[-1])
-                        raw_sl = float(last["sl"])
-                        r_dist = abs(raw_entry - raw_sl)
-                        if exit_mode == "day_trail" and r_dist > 0:
-                            raw_tp = (raw_entry + 5.0 * r_dist) if action == "MUA" else (raw_entry - 5.0 * r_dist)
-                        else:
-                            raw_tp = float(last["tp"])
-                        entry = execution_mt5.normalize_price(raw_entry, s_info) if s_info else round(raw_entry, 5)
-                        sl = execution_mt5.normalize_price(raw_sl, s_info) if s_info else round(raw_sl, 5)
-                        tp = execution_mt5.normalize_price(raw_tp, s_info) if s_info else round(raw_tp, 5)
-                        prop = {
-                            "ma": sym,
-                            "khung": tf_name,
-                            "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
-                            "hanh_dong": action,
-                            "entry": entry,
-                            "sl": sl,
-                            "tp": tp,
-                            "phien_ban_prompt": self.PROMPT_VERSION,
-                            "chien_luoc": strat_name,
-                            "ly_do_ngan": str(last.get("note", ""))[:180],
-                            "bang_chung_so": {
-                                "last_closed_bar": bar_id,
-                                "timeframe": tf_name,
-                                "exit_mode": exit_mode,
-                                "atr14": round(float(last["atr14"]), 5) if not pd.isna(last["atr14"]) else None,
-                                "ewma_vol_annual": sym_vol,
-                            },
-                        }
-                        code_signals.append(prop)
-                        proposals.append(prop)
-                        fired = True
-                        break
+                        candidates.append({"spec": spec, "last": last, "side": side})
+
+                fired = False
+                if candidates:
+                    side_counts = {
+                        "BUY": sum(1 for c in candidates if c["side"] == "BUY"),
+                        "SELL": sum(1 for c in candidates if c["side"] == "SELL"),
+                    }
+                    sym_meta = self.symbols_meta.get(sym, {})
+                    scored: list[tuple[float, dict[str, Any]]] = []
+                    for c_item in candidates:
+                        sp = c_item["spec"]
+                        s_side = c_item["side"]
+                        agree_cnt = side_counts[s_side]
+                        sw_pts = float(sym_meta.get("swap_long" if s_side == "BUY" else "swap_short", 0.0) or 0.0)
+                        score = float(sp["pf"]) + (0.15 if agree_cnt >= 2 else 0.0) - (
+                            0.12 if tf_name == "D1" and sw_pts < -30.0 else 0.0
+                        )
+                        scored.append((score, {**c_item, "agree_count": agree_cnt, "swap_pts": sw_pts}))
+                    scored.sort(key=lambda x: x[0], reverse=True)
+                    best = scored[0][1]
+
+                    sp = best["spec"]
+                    last = best["last"]
+                    strat_name = sp["strategy"]
+                    exit_mode = sp["exit_mode"]
+                    action = "MUA" if best["side"] == "BUY" else "BAN"
+                    agree_cnt = int(best["agree_count"])
+
+                    # Confluence Multiplier (luôn <= 1.0, chỉ giảm nhẹ 0.75 khi H4 đơn lẻ ngược D1)
+                    conf_mult = 1.0
+                    if (
+                        self.strategy_matrix is not None
+                        and tf_name == "H4"
+                        and not sp["h4_d1_aligned"]
+                        and strat_name in mtf_strat.TREND_BREAKOUT_STRATEGIES
+                        and agree_cnt == 1
+                        and ((action == "MUA" and d1_trend_dir == -1) or (action == "BAN" and d1_trend_dir == 1))
+                    ):
+                        conf_mult = 0.75
+
+                    raw_entry = float(df["close"].iloc[-1])
+                    raw_sl = float(last["sl"])
+                    r_dist = abs(raw_entry - raw_sl)
+                    if exit_mode in ("day_trail", "partial_tp_1r") and r_dist > 0:
+                        raw_tp = (raw_entry + 5.0 * r_dist) if action == "MUA" else (raw_entry - 5.0 * r_dist)
+                    elif exit_mode == "mean_revert_mid" and r_dist > 0:
+                        base_tp = float(last["tp"])
+                        cap_tp = (raw_entry + 1.3 * r_dist) if action == "MUA" else (raw_entry - 1.3 * r_dist)
+                        raw_tp = min(base_tp, cap_tp) if action == "MUA" else max(base_tp, cap_tp)
+                    else:
+                        raw_tp = float(last["tp"])
+                    entry = execution_mt5.normalize_price(raw_entry, s_info) if s_info else round(raw_entry, 5)
+                    sl = execution_mt5.normalize_price(raw_sl, s_info) if s_info else round(raw_sl, 5)
+                    tp = execution_mt5.normalize_price(raw_tp, s_info) if s_info else round(raw_tp, 5)
+                    prop = {
+                        "ma": sym,
+                        "khung": tf_name,
+                        "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                        "hanh_dong": action,
+                        "entry": entry,
+                        "sl": sl,
+                        "tp": tp,
+                        "phien_ban_prompt": self.PROMPT_VERSION,
+                        "chien_luoc": strat_name,
+                        "ly_do_ngan": str(last.get("note", ""))[:180],
+                        "bang_chung_so": {
+                            "last_closed_bar": bar_id,
+                            "timeframe": tf_name,
+                            "exit_mode": exit_mode,
+                            "atr14": round(float(last["atr14"]), 5) if not pd.isna(last["atr14"]) else None,
+                            "ewma_vol_annual": sym_vol,
+                            "er20": er20_last,
+                            "agree_count": agree_cnt,
+                            "confluence_mult": conf_mult,
+                            "swap_pts": round(float(best["swap_pts"]), 2),
+                            "h4_d1_aligned": sp["h4_d1_aligned"],
+                            "er_filtered": sp["er_filtered"],
+                        },
+                    }
+                    code_signals.append(prop)
+                    proposals.append(prop)
+                    fired = True
 
                 if not fired:
                     proposals.append({
@@ -609,13 +697,21 @@ class ZeroTrustCouncil:
             self._notify(f"{prop_id} bị chặn ({msg})")
             return {"id": prop_id, "status": "CHAN", "reason": msg}
 
+        ev = dx.get("bang_chung_so") if isinstance(dx.get("bang_chung_so"), dict) else {}
+        conf_mult = min(1.0, max(0.5, float(ev.get("confluence_mult", 1.0) or 1.0)))
+        news_wins2 = (
+            news_calendar.get_active_news_windows_ict(now2_utc, self.config_dir, dx["ma"])
+            if self.nguong.get("enable_news_calendar", True)
+            else []
+        )
         g2 = pre_trade_gates.run_ten_pre_trade_gates(
             proposal=dx,
             mt5_adapter=self.mt5,
             config=self.nguong,
             orders_sent_today=self._orders_sent_today(now2_utc),
-            cro_risk_multiplier=cro2.risk_multiplier,
+            cro_risk_multiplier=min(1.0, cro2.risk_multiplier * conf_mult),
             equity_day_file=self.logs_dir / "equity_dau_ngay.json",
+            news_windows_ict=news_wins2,
             now_utc=now2_utc,
             stop_file=self.stop_file,
         )
@@ -672,6 +768,7 @@ class ZeroTrustCouncil:
                     risk_usd_initial=float(g2.risk_usd),
                     strategy=str(dx.get("chien_luoc", "D1")),
                     exit_mode=str(ev.get("exit_mode", "be_2r")),
+                    timeframe=str(dx.get("khung", "D1")),
                 )
 
         if exec_status == "KHONG_RO":
@@ -842,14 +939,22 @@ class ZeroTrustCouncil:
             self._notify(f"{prop_id} {cro1_msg}")
             return {"id": prop_id, "status": "CHAN", "reason": cro1_msg}
 
-        # CODE FIREWALL #2 — KIỂM LẦN 1 (10 điều kiện tất định)
+        # CODE FIREWALL #2 — KIỂM LẦN 1 (10 điều kiện tất định + News Calendar)
+        ev1 = dx.get("bang_chung_so") if isinstance(dx.get("bang_chung_so"), dict) else {}
+        conf_mult1 = min(1.0, max(0.5, float(ev1.get("confluence_mult", 1.0) or 1.0)))
+        news_wins1 = (
+            news_calendar.get_active_news_windows_ict(ref_utc, self.config_dir, dx["ma"])
+            if self.nguong.get("enable_news_calendar", True)
+            else []
+        )
         g1 = pre_trade_gates.run_ten_pre_trade_gates(
             proposal=dx,
             mt5_adapter=self.mt5,
             config=self.nguong,
             orders_sent_today=self._orders_sent_today(ref_utc),
-            cro_risk_multiplier=cro1.risk_multiplier,
+            cro_risk_multiplier=min(1.0, cro1.risk_multiplier * conf_mult1),
             equity_day_file=self.logs_dir / "equity_dau_ngay.json",
+            news_windows_ict=news_wins1,
             now_utc=ref_utc,
             stop_file=self.stop_file,
         )
@@ -953,7 +1058,7 @@ class ZeroTrustCouncil:
         # 1. Agent 1: Data & Macro Sentinel (ngưỡng stale riêng BTC vs T2–T6, cả D1 & H4)
         brief = self.run_agent1_data_audit(ohlc_map, now_utc=ref_utc, max_stale_hours=max_stale_hours, ohlc_h4_map=ohlc_h4_map)
 
-        # 1b. Position Manager (`be_2r` + `day_trail` 1 chiều) & Auto-Journal (`journal/r-lenh.csv`)
+        # 1b. Position Manager (`be_2r` + `day_trail` + `partial_tp_1r` + `mean_revert_mid` + Time-Stop)
         pm_summary = position_manager.sync_and_manage_positions(
             mt5_adapter=self.mt5,
             ohlc_map=ohlc_map,
@@ -963,6 +1068,7 @@ class ZeroTrustCouncil:
             strategy_matrix=self.strategy_matrix,
             log_flow_fn=self._log_flow,
             notify_fn=self._notify,
+            ohlc_h4_map=ohlc_h4_map,
         )
 
         # 1c. Xử lý các kèo đang chờ duyệt song song trên Telegram trước

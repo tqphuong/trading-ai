@@ -1,0 +1,17 @@
+{
+  "version": "3.0.0",
+  "description": "Lịch tin đỏ vĩ mô cấp 1 (FOMC, US CPI, NFP, ECB, BoJ) - Cổng 9 tự chặn trước 60p và sau 30p (UTC -> ICT +07:00)",
+  "auto_us_nfp": true,
+  "before_minutes": 60,
+  "after_minutes": 30,
+  "events_utc": [
+    {"title": "US CPI", "utc": "2026-12-10 13:30", "currencies": ["USD", "XAU", "XAG", "USOIL", "BTC", "ETH"]},
+    {"title": "FOMC Rate Decision", "utc": "2026-12-16 19:00", "currencies": ["USD", "XAU", "XAG", "USOIL", "BTC", "ETH"]},
+    {"title": "ECB Rate Decision", "utc": "2026-12-17 13:15", "currencies": ["EUR"]},
+    {"title": "BoJ Policy Rate", "utc": "2026-12-18 03:00", "currencies": ["JPY"]},
+    {"title": "US CPI", "utc": "2027-01-13 13:30", "currencies": ["USD", "XAU", "XAG", "USOIL", "BTC", "ETH"]},
+    {"title": "FOMC Rate Decision", "utc": "2027-01-27 19:00", "currencies": ["USD", "XAU", "XAG", "USOIL", "BTC", "ETH"]},
+    {"title": "ECB Rate Decision", "utc": "2027-02-04 13:15", "currencies": ["EUR"]},
+    {"title": "BoJ Policy Rate", "utc": "2027-01-22 03:00", "currencies": ["JPY"]}
+  ]
+}
