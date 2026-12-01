@@ -57,7 +57,7 @@ def test_dashboard_status_redacts_secrets_and_serves_html(tmp_path):
             assert "AAFakeSecretDashboardTestToken" not in raw
             data = json.loads(raw)
             assert data["telegram"]["configured"] is True
-            assert len(data["watchlist"]) == 24
+            assert len(data["watchlist"]) == 17
             assert data["risk"]["risk_mode"] == "fixed_usd"
             assert data["risk"]["risk_per_trade_usd"] == 20.0
             assert data["risk"]["virtual_bankroll_usd"] == 2000.0

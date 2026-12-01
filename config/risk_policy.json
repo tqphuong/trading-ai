@@ -6,10 +6,34 @@
   "kelly_fraction": 0.25,
   "daily_loss_kill_switch_pct": 0.02,
   "drawdown_brake_tiers": [
-    { "name": "normal", "min_dd": 0.00, "max_dd": 0.05, "multiplier": 1.00, "action": "Giữ 100% rủi ro chuẩn" },
-    { "name": "caution", "min_dd": 0.05, "max_dd": 0.10, "multiplier": 0.50, "action": "Giảm 50% rủi ro mỗi lệnh" },
-    { "name": "defensive", "min_dd": 0.10, "max_dd": 0.15, "multiplier": 0.25, "action": "Giảm còn 25% + bắt buộc audit 20 lệnh gần nhất" },
-    { "name": "halt", "min_dd": 0.15, "max_dd": 1.00, "multiplier": 0.00, "action": "KILL SWITCH: tạo file STOP, về Shadow Mode" }
+    {
+      "name": "normal",
+      "min_dd": 0.0,
+      "max_dd": 0.05,
+      "multiplier": 1.0,
+      "action": "Giữ 100% rủi ro chuẩn"
+    },
+    {
+      "name": "caution",
+      "min_dd": 0.05,
+      "max_dd": 0.1,
+      "multiplier": 0.5,
+      "action": "Giảm 50% rủi ro mỗi lệnh"
+    },
+    {
+      "name": "defensive",
+      "min_dd": 0.1,
+      "max_dd": 0.15,
+      "multiplier": 0.25,
+      "action": "Giảm còn 25% + bắt buộc audit 20 lệnh gần nhất"
+    },
+    {
+      "name": "halt",
+      "min_dd": 0.15,
+      "max_dd": 1.0,
+      "multiplier": 0.0,
+      "action": "KILL SWITCH: tạo file STOP, về Shadow Mode"
+    }
   ],
   "portfolio_limits": {
     "max_portfolio_heat_pct": 0.04,
@@ -21,20 +45,81 @@
     "min_sl_to_expected_move_ratio": 0.25
   },
   "factor_clusters": {
-    "USD_EXPOSURE": ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCHF", "USDCAD"],
-    "JPY_CROSSES": ["USDJPY", "EURJPY", "GBPJPY", "AUDJPY", "CADJPY", "CHFJPY", "NZDJPY"],
-    "EUR_GBP_EXPOSURE": ["EURUSD", "GBPUSD", "EURGBP", "EURJPY", "GBPJPY", "EURAUD", "GBPAUD", "EURCAD"],
-    "AUD_NZD_CAD_EXPOSURE": ["AUDUSD", "NZDUSD", "USDCAD", "AUDJPY", "EURAUD", "GBPAUD", "AUDCAD", "NZDJPY", "AUDNZD", "CADJPY", "EURCAD"],
-    "COMMODITY_METALS": ["XAUUSD", "XAGUSD"],
-    "ENERGY_MACRO": ["USOIL"],
-    "CRYPTO_LIQUIDITY": ["BTCUSD", "ETHUSD"]
+    "USD_EXPOSURE": [
+      "XAUUSD",
+      "XAGUSD",
+      "EURUSD",
+      "GBPUSD",
+      "AUDUSD",
+      "USDJPY",
+      "USDCAD"
+    ],
+    "JPY_CROSSES": [
+      "USDJPY",
+      "EURJPY",
+      "GBPJPY",
+      "AUDJPY",
+      "CADJPY",
+      "CHFJPY"
+    ],
+    "EUR_GBP_EXPOSURE": [
+      "EURUSD",
+      "GBPUSD",
+      "EURGBP",
+      "EURJPY",
+      "GBPJPY",
+      "GBPAUD"
+    ],
+    "AUD_NZD_CAD_EXPOSURE": [
+      "AUDUSD",
+      "USDCAD",
+      "AUDJPY",
+      "GBPAUD",
+      "CADJPY"
+    ],
+    "COMMODITY_METALS": [
+      "XAUUSD",
+      "XAGUSD"
+    ],
+    "ENERGY_MACRO": [
+      "USOIL"
+    ],
+    "CRYPTO_LIQUIDITY": [
+      "BTCUSD",
+      "ETHUSD"
+    ]
   },
   "stress_scenarios": [
-    { "name": "1987_Black_Monday", "shock_pct": -0.335, "corr_stress": 0.90, "atr_mult": 4.0 },
-    { "name": "2000_Dot_Com", "shock_pct": -0.491, "corr_stress": 0.75, "atr_mult": 2.5 },
-    { "name": "2008_GFC", "shock_pct": -0.568, "corr_stress": 0.92, "atr_mult": 4.5 },
-    { "name": "2020_COVID_DashForCash", "shock_pct": -0.339, "corr_stress": 0.95, "atr_mult": 5.0 },
-    { "name": "2022_Rate_Hike", "shock_pct": -0.254, "corr_stress": 0.85, "atr_mult": 3.0 }
+    {
+      "name": "1987_Black_Monday",
+      "shock_pct": -0.335,
+      "corr_stress": 0.9,
+      "atr_mult": 4.0
+    },
+    {
+      "name": "2000_Dot_Com",
+      "shock_pct": -0.491,
+      "corr_stress": 0.75,
+      "atr_mult": 2.5
+    },
+    {
+      "name": "2008_GFC",
+      "shock_pct": -0.568,
+      "corr_stress": 0.92,
+      "atr_mult": 4.5
+    },
+    {
+      "name": "2020_COVID_DashForCash",
+      "shock_pct": -0.339,
+      "corr_stress": 0.95,
+      "atr_mult": 5.0
+    },
+    {
+      "name": "2022_Rate_Hike",
+      "shock_pct": -0.254,
+      "corr_stress": 0.85,
+      "atr_mult": 3.0
+    }
   ],
   "max_stress_loss_pct_allowed": 0.12
 }
