@@ -211,6 +211,61 @@
     }
     .pending-banner.active { display: flex; }
 
+    /* MQL5 ACCOUNT PERFORMANCE PANEL */
+    .mql5-head {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;
+      padding-bottom: 12px; border-bottom: 1px solid var(--border);
+    }
+    .mql5-id { display: flex; align-items: center; gap: 12px; }
+    .mql5-avatar {
+      width: 48px; height: 48px; border-radius: 12px; display: grid; place-items: center;
+      font-weight: 800; font-size: 16px; letter-spacing: 0.5px;
+      background: linear-gradient(135deg, rgba(56,189,248,0.28), rgba(16,185,129,0.22));
+      border: 1px solid rgba(56,189,248,0.45); color: #e0f2fe;
+    }
+    .mql5-top3 {
+      display: grid; grid-template-columns: minmax(220px, 0.9fr) minmax(280px, 1.15fr) minmax(260px, 1.1fr);
+      gap: 16px; align-items: center; padding: 8px 0 4px;
+    }
+    @media (max-width: 1040px) { .mql5-top3 { grid-template-columns: 1fr; } }
+    .mql5-box {
+      background: #0b1120; border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px 16px; min-height: 225px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .mql5-growth-big { font-size: 32px; font-weight: 800; color: var(--green); line-height: 1.1; }
+    .mql5-growth-big.neg { color: var(--red); }
+    .mql5-bar-row {
+      display: grid; grid-template-columns: 108px 92px 1fr; align-items: center; gap: 8px;
+      font-size: 12px; padding: 5px 0;
+    }
+    .mql5-bar-track { height: 14px; background: #0f172a; border-radius: 3px; overflow: hidden; border: 1px solid #1e293b; }
+    .mql5-bar-fill { height: 100%; background: linear-gradient(90deg, #0ea5e9, #38bdf8); border-radius: 2px; transition: width 0.35s ease; }
+    .mql5-bar-fill.soft { background: linear-gradient(90deg, #38bdf8, #7dd3fc); opacity: 0.72; }
+    .mql5-bar-fill.muted { background: #475569; }
+    .mql5-subtabs {
+      display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); margin-top: 4px;
+    }
+    .mql5-subtab {
+      background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+      padding: 8px 14px; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer;
+    }
+    .mql5-subtab.active { color: var(--cyan); border-bottom-color: var(--cyan); }
+    .mql5-chart-box {
+      position: relative; background: #080d18; border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px 14px 10px;
+    }
+    .mql5-chart-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+    .mql5-tooltip {
+      position: absolute; display: none; pointer-events: none; z-index: 20;
+      background: #0f172a; border: 1px solid var(--cyan); border-radius: 8px;
+      padding: 8px 10px; font-size: 11.5px; box-shadow: 0 10px 24px rgba(0,0,0,0.55); white-space: nowrap;
+    }
+    .mql5-stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 900px) { .mql5-stats-grid { grid-template-columns: repeat(2, 1fr); } }
+    .mql5-stat-tile { background: #0c1324; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .mql5-stat-tile small { display: block; font-size: 11px; color: var(--muted); }
+    .mql5-stat-tile strong { font-size: 15px; font-family: var(--mono); margin-top: 2px; display: block; }
+
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     th {
@@ -309,6 +364,7 @@
     <div class="btn-row" style="justify-content:space-between;align-items:center;">
       <div class="seg-group">
         <button id="tabRoom" class="active" onclick="setViewTab('room')">Phòng Điều Hành 7 Agent</button>
+        <button id="tabMql5" onclick="setViewTab('mql5')">Hiệu Suất Tài Khoản (MQL5)</button>
         <button id="tabOps" onclick="setViewTab('ops')">Bảng Giá, Vị Thế &amp; Cài Đặt</button>
         <button id="tabAll" onclick="setViewTab('all')">Xem Tất Cả (1 Trang)</button>
       </div>
@@ -396,6 +452,140 @@
         </div>
         <div id="agentGrid" class="desk-grid"></div>
         <div id="agentInspector" class="inspector"></div>
+      </div>
+    </section>
+
+    <!-- MQL5-STYLE ACCOUNT PERFORMANCE ANALYTICS -->
+    <section id="secMql5Analytics" class="card">
+      <div class="mql5-head">
+        <div class="mql5-id">
+          <div class="mql5-avatar">TCU</div>
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:15px;">TCU Zero-Trust Council v2 (H4 + D1)</strong>
+              <span id="mql5DemoTag" class="pill green">Exness MT5 Demo</span>
+              <span id="mql5AgeTag" class="pill cyan">1 tuần</span>
+            </div>
+            <div id="mql5Subline" style="font-size:12px;color:var(--muted);margin-top:2px;">
+              Server: — · Fixed SL $20 / Bankroll $2,000 · Đòn bẩy 1:—
+            </div>
+          </div>
+        </div>
+        <div class="btn-row">
+          <span id="mql5Reliability" class="pill green">Algo 100% · Zero-Trust</span>
+          <span id="mql5ProfitFactorPill" class="pill cyan">PF: —</span>
+        </div>
+      </div>
+
+      <!-- TOP 3 MQL5 SUMMARY COLUMNS: GROWTH SPARKLINE | 6-AXIS RADAR | ASSET BARS -->
+      <div class="mql5-top3">
+        <div class="mql5-box">
+          <div>
+            <div style="font-size:11.5px;color:var(--muted);" id="mql5GrowthSince">Tăng trưởng từ ngày mở</div>
+            <div id="mql5GrowthBig" class="mql5-growth-big mono">0.00%</div>
+          </div>
+          <svg id="mql5SparkSvg" viewBox="0 0 240 82" style="width:100%;height:82px;overflow:visible;"></svg>
+          <div class="kpi-sub">
+            <span id="mql5SparkServer" class="mono">—</span>
+            <span id="mql5SparkClock" class="mono">H4 + D1</span>
+          </div>
+        </div>
+
+        <div class="mql5-box" style="align-items:center;justify-content:center;">
+          <svg id="mql5RadarSvg" viewBox="0 0 360 225" style="width:100%;max-width:360px;height:215px;"></svg>
+        </div>
+
+        <div class="mql5-box" style="justify-content:center;gap:4px;">
+          <div class="mql5-bar-row">
+            <span style="color:var(--muted);">Equity</span>
+            <strong id="mql5ValEquity" class="mono num">$0.00</strong>
+            <div class="mql5-bar-track"><div id="mql5BarEquity" class="mql5-bar-fill" style="width:0%"></div></div>
+          </div>
+          <div class="mql5-bar-row">
+            <span style="color:var(--muted);">Profit</span>
+            <strong id="mql5ValProfit" class="mono num">$0.00</strong>
+            <div class="mql5-bar-track"><div id="mql5BarProfit" class="mql5-bar-fill" style="width:0%"></div></div>
+          </div>
+          <div class="mql5-bar-row">
+            <span style="color:var(--muted);">Initial Deposit</span>
+            <strong id="mql5ValInit" class="mono num">$0.00</strong>
+            <div class="mql5-bar-track"><div id="mql5BarInit" class="mql5-bar-fill soft" style="width:0%"></div></div>
+          </div>
+          <div class="mql5-bar-row">
+            <span style="color:var(--muted);">Withdrawals</span>
+            <strong id="mql5ValWith" class="mono num">$0.00</strong>
+            <div class="mql5-bar-track"><div id="mql5BarWith" class="mql5-bar-fill muted" style="width:0%"></div></div>
+          </div>
+          <div class="mql5-bar-row">
+            <span style="color:var(--muted);">Deposits</span>
+            <strong id="mql5ValDep" class="mono num">$0.00</strong>
+            <div class="mql5-bar-track"><div id="mql5BarDep" class="mql5-bar-fill soft" style="width:0%"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MQL5 SUB-TABS -->
+      <div class="mql5-subtabs">
+        <button id="mqlSubAccount" class="mql5-subtab active" onclick="setMql5SubTab('account')">Account (Biểu đồ)</button>
+        <button id="mqlSubHistory" class="mql5-subtab" onclick="setMql5SubTab('history')">Trading history</button>
+        <button id="mqlSubStats" class="mql5-subtab" onclick="setMql5SubTab('stats')">Statistics</button>
+        <button id="mqlSubRisks" class="mql5-subtab" onclick="setMql5SubTab('risks')">Risks</button>
+      </div>
+
+      <!-- SUB-VIEW 1: MAIN INTERACTIVE MQL5 CHART -->
+      <div id="mqlViewAccount" class="mql5-chart-box">
+        <div class="mql5-chart-top">
+          <div class="btn-row" style="gap:18px;">
+            <div>
+              <div id="mql5LegendMainVal" class="mono" style="font-size:15px;font-weight:700;color:var(--cyan);">0.00%</div>
+              <div id="mql5LegendMainLbl" style="font-size:11px;color:var(--muted);">● Growth %</div>
+            </div>
+            <div>
+              <div id="mql5LegendRefVal" class="mono" style="font-size:15px;font-weight:700;color:#94a3b8;">$0.00</div>
+              <div id="mql5LegendRefLbl" style="font-size:11px;color:var(--muted);">● Xu hướng / Balance</div>
+            </div>
+          </div>
+          <div class="seg-group">
+            <button id="btnMqlGrowth" class="active" onclick="setMql5ChartMode('growth')">Growth (%)</button>
+            <button id="btnMqlBalance" onclick="setMql5ChartMode('balance')">Balance / Equity ($)</button>
+          </div>
+        </div>
+        <div style="position:relative;">
+          <svg id="mql5MainSvg" viewBox="0 0 980 300" style="width:100%;height:300px;display:block;"></svg>
+          <div id="mql5Tooltip" class="mql5-tooltip mono"></div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 2: FULL TRADING HISTORY -->
+      <div id="mqlViewHistory" style="display:none;">
+        <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Ticket</th>
+                <th>Giờ VN</th>
+                <th>Mã</th>
+                <th>Loại</th>
+                <th class="num">Lot</th>
+                <th class="num">Giá</th>
+                <th class="num">Phí / Swap</th>
+                <th class="num">Lãi / Lỗ ròng</th>
+                <th>Nguồn</th>
+              </tr>
+            </thead>
+            <tbody id="mql5HistoryBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 3: MQL5 STATISTICS -->
+      <div id="mqlViewStats" style="display:none;">
+        <div id="mql5StatsGrid" class="mql5-stats-grid"></div>
+      </div>
+
+      <!-- SUB-VIEW 4: MQL5 RISKS -->
+      <div id="mqlViewRisks" style="display:none;">
+        <div id="mql5RisksGrid" class="mql5-stats-grid"></div>
       </div>
     </section>
 
@@ -608,9 +798,15 @@
     let catFilter = 'ALL';
     let selectedAgentId = 3;
     let modalAction = null;
+    let mql5SubTab = 'account';
+    let mql5ChartMode = 'growth';
 
-    ['inpRisk','inpDailyLoss','inpMaxPos','inpMaxOrders','inpTimeout'].forEach(id => {
-      document.getElementById(id).addEventListener('input', () => { configDirty = true; });
+    ['inpRiskMode','inpFixedUsd','inpBankroll','inpMaxCollPct','inpMarginMult','inpRisk','inpDailyLoss','inpMaxPos','inpMaxOrders','inpTimeout'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', () => { configDirty = true; });
+        el.addEventListener('change', () => { configDirty = true; });
+      }
     });
 
     function esc(s) {
@@ -778,14 +974,289 @@
 
     function setViewTab(tab) {
       document.getElementById('tabRoom').className = tab === 'room' ? 'active' : '';
+      document.getElementById('tabMql5').className = tab === 'mql5' ? 'active' : '';
       document.getElementById('tabOps').className = tab === 'ops' ? 'active' : '';
       document.getElementById('tabAll').className = tab === 'all' ? 'active' : '';
       document.getElementById('secCommandRoom').style.display = (tab === 'room' || tab === 'all') ? '' : 'none';
+      document.getElementById('secMql5Analytics').style.display = (tab === 'mql5' || tab === 'all') ? '' : 'none';
       document.getElementById('secControlCenter').style.display = (tab === 'ops' || tab === 'all') ? '' : 'none';
       document.getElementById('secWatchlist').style.display = (tab === 'ops' || tab === 'all') ? '' : 'none';
       document.getElementById('secPositions').style.display = (tab === 'ops' || tab === 'all') ? '' : 'none';
     }
     setViewTab('room');
+
+    function setMql5SubTab(sub) {
+      mql5SubTab = sub;
+      document.getElementById('mqlSubAccount').className = 'mql5-subtab' + (sub === 'account' ? ' active' : '');
+      document.getElementById('mqlSubHistory').className = 'mql5-subtab' + (sub === 'history' ? ' active' : '');
+      document.getElementById('mqlSubStats').className = 'mql5-subtab' + (sub === 'stats' ? ' active' : '');
+      document.getElementById('mqlSubRisks').className = 'mql5-subtab' + (sub === 'risks' ? ' active' : '');
+      document.getElementById('mqlViewAccount').style.display = sub === 'account' ? '' : 'none';
+      document.getElementById('mqlViewHistory').style.display = sub === 'history' ? '' : 'none';
+      document.getElementById('mqlViewStats').style.display = sub === 'stats' ? '' : 'none';
+      document.getElementById('mqlViewRisks').style.display = sub === 'risks' ? '' : 'none';
+    }
+
+    function setMql5ChartMode(mode) {
+      mql5ChartMode = mode;
+      document.getElementById('btnMqlGrowth').className = mode === 'growth' ? 'active' : '';
+      document.getElementById('btnMqlBalance').className = mode === 'balance' ? 'active' : '';
+      if (currentState) renderMql5(currentState);
+    }
+
+    function renderMql5Radar(radar) {
+      const svg = document.getElementById('mql5RadarSvg');
+      if (!svg) return;
+      const cx = 180, cy = 112, R = 68;
+      const n = radar.length || 6;
+      const ptsAt = (radiusScale, vals = null) => radar.map((item, i) => {
+        const ang = (-Math.PI / 2) + (i * 2 * Math.PI / n);
+        const frac = vals ? Math.max(0.06, Math.min(1.0, Number(item.value || 0) / 100.0)) : radiusScale;
+        const r = R * frac;
+        return [cx + r * Math.cos(ang), cy + r * Math.sin(ang), ang, item];
+      });
+
+      let gridSvg = '';
+      [0.25, 0.5, 0.75, 1.0].forEach(sc => {
+        const ring = ptsAt(sc).map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+        gridSvg += `<polygon points="${ring}" fill="none" stroke="#1e293b" stroke-width="1" />`;
+      });
+      const axes = ptsAt(1.0);
+      axes.forEach(p => {
+        gridSvg += `<line x1="${cx}" y1="${cy}" x2="${p[0].toFixed(1)}" y2="${p[1].toFixed(1)}" stroke="#1e293b" stroke-width="1" />`;
+      });
+
+      const polyPts = ptsAt(1.0, true);
+      const polyStr = polyPts.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+      let dotsSvg = '';
+      polyPts.forEach(p => {
+        dotsSvg += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.6" fill="#0ea5e9" stroke="#e0f2fe" stroke-width="1" />`;
+      });
+
+      let labelsSvg = '';
+      axes.forEach((p, idx) => {
+        const ang = p[2];
+        const lx = cx + (R + 18) * Math.cos(ang);
+        const ly = cy + (R + 14) * Math.sin(ang);
+        const anchor = Math.abs(Math.cos(ang)) < 0.2 ? 'middle' : (Math.cos(ang) > 0 ? 'start' : 'end');
+        const dy = idx === 0 ? -4 : (idx === 3 ? 11 : 4);
+        const parts = String(p[3].label || '').split(': ');
+        labelsSvg += `<text x="${lx.toFixed(1)}" y="${(ly + dy).toFixed(1)}" text-anchor="${anchor}" fill="#cbd5e1" font-size="10.5" font-weight="600">${esc(parts[0])}</text>`;
+        if (parts[1]) {
+          labelsSvg += `<text x="${lx.toFixed(1)}" y="${(ly + dy + 12).toFixed(1)}" text-anchor="${anchor}" fill="#38bdf8" font-size="10.5" font-family="var(--mono)">${esc(parts[1])}</text>`;
+        }
+      });
+
+      svg.innerHTML = `${gridSvg}
+        <text x="${cx + 4}" y="${cy + 3}" fill="#64748b" font-size="9">0%</text>
+        <text x="${cx + 4}" y="${cy - R * 0.5 + 3}" fill="#64748b" font-size="9">50%</text>
+        <text x="${cx + 4}" y="${cy - R + 6}" fill="#64748b" font-size="9">100%</text>
+        <polygon points="${polyStr}" fill="rgba(14,165,233,0.28)" stroke="#38bdf8" stroke-width="2" />
+        ${dotsSvg}${labelsSvg}`;
+    }
+
+    function renderMql5Charts(curve, summary) {
+      const sparkSvg = document.getElementById('mql5SparkSvg');
+      const mainSvg = document.getElementById('mql5MainSvg');
+      const tooltip = document.getElementById('mql5Tooltip');
+      const pts = curve && curve.length ? curve : [{
+        label: 'Hiện tại', time_vn: '', growth_pct: summary.growth_pct || 0,
+        balance: summary.balance || 0, equity: summary.equity || 0, pnl_usd: summary.total_profit || 0, event: 'Chờ giao dịch đầu tiên'
+      }];
+
+      // 1. Mini Sparkline bên trái (giống MQL5)
+      const gVals = pts.map(p => Number(p.growth_pct || 0));
+      const gMin = Math.min(0, ...gVals), gMax = Math.max(1, ...gVals);
+      const gSpan = Math.max(0.5, gMax - gMin);
+      const spPts = pts.map((p, idx) => {
+        const x = pts.length === 1 ? 120 : 6 + (idx / (pts.length - 1)) * 228;
+        const y = 74 - ((Number(p.growth_pct || 0) - gMin) / gSpan) * 62;
+        return [x, y];
+      });
+      const spLine = (pts.length === 1 ? [[6, spPts[0][1]], [234, spPts[0][1]]] : spPts).map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+      const spArea = `6,78 ${spLine} 234,78`;
+      sparkSvg.innerHTML = `
+        <defs><linearGradient id="spGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.35"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/></linearGradient></defs>
+        <polygon points="${spArea}" fill="url(#spGrad)" />
+        <polyline points="${spLine}" fill="none" stroke="#38bdf8" stroke-width="2" />
+      `;
+
+      // 2. Main Interactive Chart (Growth % hoặc Balance / Equity $)
+      const W = 980, H = 300, padL = 64, padR = 26, padT = 20, padB = 34;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const isGrowth = mql5ChartMode === 'growth';
+
+      const seriesA = pts.map(p => isGrowth ? Number(p.growth_pct || 0) : Number(p.equity || 0));
+      const seriesB = pts.map(p => isGrowth ? null : Number(p.balance || 0));
+      const allY = isGrowth ? [...seriesA, 0] : [...seriesA, ...seriesB];
+      let yMin = Math.min(...allY), yMax = Math.max(...allY);
+      if (Math.abs(yMax - yMin) < 0.01) { yMin -= 1; yMax += 1; }
+      const padY = (yMax - yMin) * 0.14;
+      yMin -= padY; yMax += padY;
+      const ySpan = Math.max(0.01, yMax - yMin);
+
+      const xOf = i => pts.length === 1 ? padL + plotW * 0.5 : padL + (i / (pts.length - 1)) * plotW;
+      const yOf = v => padT + plotH - ((v - yMin) / ySpan) * plotH;
+
+      let gridHtml = '';
+      for (let t = 0; t <= 5; t++) {
+        const v = yMin + (t / 5) * ySpan;
+        const y = yOf(v);
+        const lbl = isGrowth ? `${v.toFixed(1)}%` : `$${v.toLocaleString('en-US', {maximumFractionDigits: 0})}`;
+        gridHtml += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#162033" stroke-width="1" />`;
+        gridHtml += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="11" font-family="var(--mono)">${lbl}</text>`;
+      }
+      // Đường 0% khi ở chế độ Growth
+      if (isGrowth && yMin <= 0 && yMax >= 0) {
+        const y0 = yOf(0);
+        gridHtml += `<line x1="${padL}" y1="${y0.toFixed(1)}" x2="${W - padR}" y2="${y0.toFixed(1)}" stroke="#334155" stroke-dasharray="4 4" stroke-width="1" />`;
+      }
+
+      const coordsA = pts.map((_, i) => [xOf(i), yOf(seriesA[i])]);
+      const lineA = (pts.length === 1 ? [[padL, coordsA[0][1]], [W - padR, coordsA[0][1]]] : coordsA).map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+      const areaA = `${pts.length === 1 ? padL : coordsA[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} ${lineA} ${pts.length === 1 ? W - padR : coordsA[coordsA.length - 1][0].toFixed(1)},${(padT + plotH).toFixed(1)}`;
+
+      // Linear trend line (đường xám nối điểm đầu-cuối giống MQL5)
+      const trendSvg = pts.length >= 2
+        ? `<line x1="${coordsA[0][0].toFixed(1)}" y1="${coordsA[0][1].toFixed(1)}" x2="${coordsA[coordsA.length - 1][0].toFixed(1)}" y2="${coordsA[coordsA.length - 1][1].toFixed(1)}" stroke="#64748b" stroke-width="1.3" opacity="0.85" />`
+        : '';
+
+      let secondLine = '';
+      if (!isGrowth) {
+        const coordsB = pts.map((_, i) => [xOf(i), yOf(seriesB[i])]);
+        const lineB = (pts.length === 1 ? [[padL, coordsB[0][1]], [W - padR, coordsB[0][1]]] : coordsB).map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+        secondLine = `<polyline points="${lineB}" fill="none" stroke="#94a3b8" stroke-dasharray="5 4" stroke-width="1.8" />`;
+      }
+
+      let xLabels = '';
+      const stepIdx = Math.max(1, Math.floor(pts.length / 6));
+      pts.forEach((p, i) => {
+        if (i === 0 || i === pts.length - 1 || i % stepIdx === 0) {
+          xLabels += `<text x="${xOf(i).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="#64748b" font-size="10.5" font-family="var(--mono)">${esc(p.label || '')}</text>`;
+        }
+      });
+
+      const dotsHtml = coordsA.map((c, i) =>
+        `<circle class="mql-pt" data-idx="${i}" cx="${c[0].toFixed(1)}" cy="${c[1].toFixed(1)}" r="4.5" fill="#38bdf8" stroke="#080d18" stroke-width="1.5" style="cursor:pointer;" />`
+      ).join('');
+
+      mainSvg.innerHTML = `
+        <defs><linearGradient id="mqlMainGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.28"/><stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.01"/></linearGradient></defs>
+        ${gridHtml}${trendSvg}${secondLine}
+        <polygon points="${areaA}" fill="url(#mqlMainGrad)" />
+        <polyline points="${lineA}" fill="none" stroke="#38bdf8" stroke-width="2.4" />
+        ${xLabels}${dotsHtml}
+      `;
+
+      mainSvg.querySelectorAll('.mql-pt').forEach(el => {
+        el.addEventListener('mouseenter', ev => {
+          const pt = pts[Number(el.getAttribute('data-idx'))];
+          tooltip.innerHTML = `<div><strong>${esc(pt.event || pt.label)}</strong></div>
+            <div style="color:var(--muted)">${esc(pt.time_vn || '')}</div>
+            <div>Growth: <strong class="pos">${Number(pt.growth_pct || 0).toFixed(2)}%</strong> · Equity: <strong>${fmtUsd(pt.equity)}</strong></div>
+            <div>Balance: ${fmtUsd(pt.balance)} · PnL: ${(pt.pnl_usd >= 0 ? '+' : '') + fmtUsd(pt.pnl_usd)}</div>`;
+          tooltip.style.display = 'block';
+          const rect = mainSvg.getBoundingClientRect();
+          tooltip.style.left = Math.min(rect.width - 250, Math.max(8, ev.clientX - rect.left + 12)) + 'px';
+          tooltip.style.top = Math.max(8, ev.clientY - rect.top - 52) + 'px';
+        });
+        el.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
+      });
+
+      if (isGrowth) {
+        document.getElementById('mql5LegendMainVal').textContent = `${Number(summary.growth_pct || 0) >= 0 ? '+' : ''}${Number(summary.growth_pct || 0).toFixed(2)}%`;
+        document.getElementById('mql5LegendMainLbl').textContent = '● Growth % (Time-Weighted)';
+        document.getElementById('mql5LegendRefVal').textContent = `${Number(summary.total_profit || 0) >= 0 ? '+' : ''}${fmtUsd(summary.total_profit)}`;
+        document.getElementById('mql5LegendRefLbl').textContent = '● Tổng Lãi/Lỗ (Trading Profit)';
+      } else {
+        document.getElementById('mql5LegendMainVal').textContent = fmtUsd(summary.equity);
+        document.getElementById('mql5LegendMainLbl').textContent = '● Equity Live ($)';
+        document.getElementById('mql5LegendRefVal').textContent = fmtUsd(summary.balance);
+        document.getElementById('mql5LegendRefLbl').textContent = '┈ Balance ($)';
+      }
+    }
+
+    function renderMql5(s) {
+      const mql = s.mql5 || {};
+      const sum = mql.summary || {};
+      const gr = Number(sum.growth_pct || 0);
+      const grEl = document.getElementById('mql5GrowthBig');
+      grEl.textContent = (gr >= 0 ? '+' : '') + gr.toFixed(2) + '%';
+      grEl.className = 'mql5-growth-big mono' + (gr < 0 ? ' neg' : '');
+
+      document.getElementById('mql5AgeTag').textContent = `${sum.weeks_active || 1} tuần`;
+      document.getElementById('mql5GrowthSince').textContent = sum.first_trade_vn ? `Tăng trưởng từ ${sum.first_trade_vn.slice(0, 10)}` : 'Tăng trưởng tài khoản';
+      document.getElementById('mql5Subline').textContent =
+        `Server: ${s.account.server || 'Offline'} · ${s.risk.risk_mode === 'fixed_usd' ? `Fixed SL $${s.risk.risk_per_trade_usd} / Bankroll ${fmtUsd(s.risk.virtual_bankroll_usd)}` : `Pct ${s.risk.max_risk_per_trade_pct}%`} · Đòn bẩy 1:${s.account.leverage || '—'}`;
+      document.getElementById('mql5SparkServer').textContent = s.account.server || 'MT5 Demo';
+      document.getElementById('mql5ProfitFactorPill').textContent = `PF: ${Number(sum.profit_factor || 0).toFixed(2)} · Win ${Number(sum.win_pct || 0).toFixed(1)}%`;
+
+      // Horizontal MQL5 Asset Bars
+      const maxBar = Math.max(1, Number(sum.equity || 0), Number(sum.initial_deposit || 0), Number(sum.deposits || 0), Math.abs(Number(sum.total_profit || 0)), Number(sum.withdrawals || 0));
+      const pctOf = v => Math.min(100, Math.max(0, (Math.abs(Number(v || 0)) / maxBar) * 100)).toFixed(1) + '%';
+      document.getElementById('mql5ValEquity').textContent = fmtUsd(sum.equity);
+      document.getElementById('mql5BarEquity').style.width = pctOf(sum.equity);
+      document.getElementById('mql5ValProfit').textContent = (sum.total_profit >= 0 ? '+' : '') + fmtUsd(sum.total_profit);
+      document.getElementById('mql5BarProfit').style.width = pctOf(sum.total_profit);
+      document.getElementById('mql5ValInit').textContent = fmtUsd(sum.initial_deposit);
+      document.getElementById('mql5BarInit').style.width = pctOf(sum.initial_deposit);
+      document.getElementById('mql5ValWith').textContent = fmtUsd(sum.withdrawals);
+      document.getElementById('mql5BarWith').style.width = pctOf(sum.withdrawals);
+      document.getElementById('mql5ValDep').textContent = fmtUsd(sum.deposits);
+      document.getElementById('mql5BarDep').style.width = pctOf(sum.deposits);
+
+      renderMql5Radar(mql.radar || []);
+      renderMql5Charts(mql.curve || [], sum);
+
+      // History Table
+      const hist = mql.history || [];
+      const hBody = document.getElementById('mql5HistoryBody');
+      hBody.innerHTML = hist.length ? hist.map(d => {
+        const net = Number(d.net_profit ?? d.profit ?? 0);
+        const fees = Number(d.commission || 0) + Number(d.swap || 0);
+        return `<tr>
+          <td class="mono">${d.ticket}</td>
+          <td class="mono" style="color:var(--muted)">${esc(d.time_vn)}</td>
+          <td><strong>${esc(d.symbol)}</strong></td>
+          <td><span class="pill ${d.side === 'MUA' ? 'green' : 'red'}">${esc(d.side)}</span></td>
+          <td class="num">${d.volume}</td>
+          <td class="num">${d.price}</td>
+          <td class="num">${fees.toFixed(2)}</td>
+          <td class="num ${net >= 0 ? 'pos' : 'neg'}">${(net >= 0 ? '+' : '') + fmtUsd(net)}</td>
+          <td>${d.is_council ? '<span class="pill cyan">Council Algo</span>' : '<span class="pill amber">Manual</span>'}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="9" style="color:var(--muted);text-align:center;padding:16px;">Chưa có lệnh nào trong lịch sử tài khoản.</td></tr>';
+
+      // Statistics Grid
+      const statTiles = [
+        ['Tổng lệnh đã đóng / mở', `${sum.total_trades || 0} đóng · ${sum.open_trades || 0} mở`],
+        ['Profit Factor', Number(sum.profit_factor || 0).toFixed(2)],
+        ['Win Rate / Loss Rate', `${Number(sum.win_pct || 0).toFixed(1)}% / ${Number(sum.loss_pct || 0).toFixed(1)}%`],
+        ['Expected Payoff / lệnh', fmtUsd(sum.expected_payoff || 0)],
+        ['Lệnh lời lớn nhất', fmtUsd(sum.best_trade_usd || 0)],
+        ['Lệnh lỗ lớn nhất', fmtUsd(sum.worst_trade_usd || 0)],
+        ['Lãi đã chốt / Thả nổi', `${fmtUsd(sum.closed_profit || 0)} / ${fmtUsd(sum.floating_profit || 0)}`],
+        ['Sổ R-Multiple', `${sum.r_count || 0} lệnh (${Number(sum.r_total || 0) >= 0 ? '+' : ''}${Number(sum.r_total || 0).toFixed(2)}R)`],
+      ];
+      document.getElementById('mql5StatsGrid').innerHTML = statTiles.map(([k, v]) =>
+        `<div class="mql5-stat-tile"><small>${esc(k)}</small><strong>${esc(v)}</strong></div>`
+      ).join('');
+
+      // Risks Grid
+      const riskTiles = [
+        ['Maximum Drawdown', `${Number(sum.max_drawdown_pct || 0).toFixed(2)}% (Halt 15%)`],
+        ['Max Deposit Load', `${Number(sum.max_deposit_load_pct || 0).toFixed(2)}%`],
+        ['Current Deposit Load', `${Number(sum.curr_deposit_load_pct || 0).toFixed(2)}%`],
+        ['CRO Portfolio Heat', `${Number(sum.portfolio_heat_pct || 0).toFixed(2)}% / ${s.risk.max_portfolio_heat_pct}%`],
+        ['Tỷ lệ Algo Council', `${Number(sum.algo_pct || 0).toFixed(1)}%`],
+        ['Trading Activity', `${Number(sum.activity_pct || 0).toFixed(1)}%`],
+        ['Free Margin MT5', fmtUsd(s.account.margin_free || 0)],
+        ['Quản trị Vốn', s.risk.risk_mode === 'fixed_usd' ? `SL $${s.risk.risk_per_trade_usd} / Bankroll $${s.risk.virtual_bankroll_usd}` : `${s.risk.max_risk_per_trade_pct}% Equity`],
+      ];
+      document.getElementById('mql5RisksGrid').innerHTML = riskTiles.map(([k, v]) =>
+        `<div class="mql5-stat-tile"><small>${esc(k)}</small><strong>${esc(v)}</strong></div>`
+      ).join('');
+    }
 
     function renderWatchlist(list) {
       const cats = ['ALL', ...Array.from(new Set(list.map(x => x.category || 'Khác')))];
@@ -1189,6 +1660,7 @@
 
       // Deals 7d
       const deals = s.deals_7d || [];
+      renderMql5(s);
       document.getElementById('dealsBadge').textContent = `${deals.length} deal`;
       const dealsBody = document.getElementById('dealsBody');
       if (!deals.length) {

@@ -61,6 +61,31 @@ def test_dashboard_status_redacts_secrets_and_serves_html(tmp_path):
             assert data["risk"]["risk_mode"] == "fixed_usd"
             assert data["risk"]["risk_per_trade_usd"] == 20.0
             assert data["risk"]["virtual_bankroll_usd"] == 2000.0
+            assert "mql5" in data
+            assert len(data["mql5"]["radar"]) == 6
+            assert "growth_pct" in data["mql5"]["summary"]
+
+        # 3. Kiểm định công thức Growth % MQL5 tách tiền nạp bổ sung khỏi lãi trade thật
+        mql_res = dash._compute_mql5_analytics(
+            root=tmp_path,
+            acc={"balance": 5100.0, "equity": 5150.0, "margin": 100.0, "profit": 50.0},
+            positions=[{"ticket": 1, "profit": 50.0, "is_council": True, "magic": 26112701}],
+            all_deals=[
+                {"ticket": 1, "type": 2, "entry": 0, "profit": 1000.0, "commission": 0.0, "swap": 0.0, "time": 1000, "time_vn": "2026-11-27 10:00"},
+                {"ticket": 2, "type": 2, "entry": 0, "profit": 4000.0, "commission": 0.0, "swap": 0.0, "time": 2000, "time_vn": "2026-11-27 11:00"},
+                {"ticket": 3, "type": 0, "entry": 1, "symbol": "EURUSDm", "side": "MUA", "profit": 100.0, "commission": 0.0, "swap": 0.0, "magic": 26112701, "time": 3000, "time_vn": "2026-11-28 10:00"},
+            ],
+            magic=26112701,
+            dd_pct=0.0,
+            port_heat_pct=1.0,
+            r_journal_stats={"count": 1, "total_r": 2.0},
+            now_utc=__import__("datetime").datetime.now(__import__("datetime").timezone.utc),
+        )
+        assert mql_res["summary"]["initial_deposit"] == 1000.0
+        assert mql_res["summary"]["deposits"] == 4000.0
+        assert mql_res["summary"]["total_profit"] == 150.0
+        # 100/5000 = +2.0%, cộng 50/5100 thả nổi = ~+3.0% (tuyệt đối KHÔNG bị nhầm +4000 nạp thêm thành +415%!)
+        assert 2.5 < mql_res["summary"]["growth_pct"] < 3.5
     finally:
         srv.shutdown()
         srv.server_close()

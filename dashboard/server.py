@@ -107,6 +107,7 @@ def _read_live_mt5_snapshot(root: Path, nguong: dict[str, Any], force: bool = Fa
             "symbols": {},
             "positions": [],
             "deals_7d": [],
+            "all_deals": [],
         }
         try:
             import MetaTrader5 as mt5
@@ -195,10 +196,30 @@ def _read_live_mt5_snapshot(root: Path, nguong: dict[str, Any], force: bool = Fa
                         })
 
                     now_ts = int(time.time())
-                    raw_deals = mt5.history_deals_get(now_ts - 7 * 86400, now_ts + 86400) or []
-                    for d in sorted(raw_deals, key=lambda x: int(x.time), reverse=True)[:20]:
-                        if int(getattr(d, "type", -1)) not in (0, 1):  # chỉ lấy BUY/SELL deals (bỏ balance deposit)
-                            continue
+                    raw_all_deals = mt5.history_deals_get(0, now_ts + 86400) or []
+                    sorted_all = sorted(raw_all_deals, key=lambda x: (int(x.time), int(x.ticket)))
+                    for d in sorted_all:
+                        d_type = int(getattr(d, "type", -1))
+                        d_entry = int(getattr(d, "entry", -1))
+                        snap["all_deals"].append({
+                            "ticket": int(d.ticket),
+                            "type": d_type,
+                            "entry": d_entry,
+                            "symbol": str(d.symbol),
+                            "side": "MUA" if d_type == 0 else ("BAN" if d_type == 1 else ("NAP/RUT" if d_type == 2 else "KHAC")),
+                            "volume": float(d.volume),
+                            "price": float(d.price),
+                            "profit": round(float(d.profit), 2),
+                            "commission": round(float(getattr(d, "commission", 0.0)), 2),
+                            "swap": round(float(getattr(d, "swap", 0.0)), 2),
+                            "magic": int(d.magic),
+                            "comment": redact_secrets(str(d.comment)),
+                            "time": int(d.time),
+                            "time_vn": datetime.fromtimestamp(int(d.time), tz=timezone.utc).astimezone(ICT).strftime("%Y-%m-%d %H:%M"),
+                        })
+
+                    raw_deals = [d for d in sorted_all if int(d.time) >= now_ts - 7 * 86400 and int(getattr(d, "type", -1)) in (0, 1)]
+                    for d in reversed(raw_deals[-20:]):
                         snap["deals_7d"].append({
                             "ticket": int(d.ticket),
                             "symbol": str(d.symbol),
@@ -220,6 +241,263 @@ def _read_live_mt5_snapshot(root: Path, nguong: dict[str, Any], force: bool = Fa
         _MT5_CACHE["ts"] = now
         _MT5_CACHE["data"] = snap
         return snap
+
+
+def _compute_mql5_analytics(
+    root: Path,
+    acc: dict[str, Any],
+    positions: list[dict[str, Any]],
+    all_deals: list[dict[str, Any]],
+    magic: int,
+    dd_pct: float,
+    port_heat_pct: float,
+    r_journal_stats: dict[str, Any],
+    now_utc: datetime,
+) -> dict[str, Any]:
+    """Tính toàn bộ số liệu & đường cong tài khoản chuẩn MQL5 Signals từ lịch sử MT5 thật."""
+    balance_now = float(acc.get("balance", 0.0) or 0.0)
+    equity_now = float(acc.get("equity", 0.0) or 0.0)
+    margin_now = float(acc.get("margin", 0.0) or 0.0)
+    floating_now = float(acc.get("profit", round(equity_now - balance_now, 2)) or 0.0)
+
+    initial_deposit = 0.0
+    deposits = 0.0
+    withdrawals = 0.0
+    closed_trades: list[dict[str, Any]] = []
+    trade_deals_all: list[dict[str, Any]] = []
+
+    running_bal = 0.0
+    growth_factor = 1.0
+    curve: list[dict[str, Any]] = []
+    first_ts: int | None = None
+    seen_initial = False
+
+    for d in all_deals:
+        d_type = int(d.get("type", -1))
+        d_entry = int(d.get("entry", -1))
+        ts = int(d.get("time", 0) or 0)
+        if first_ts is None and ts > 0:
+            first_ts = ts
+        pnl_net = round(float(d.get("profit", 0.0)) + float(d.get("commission", 0.0)) + float(d.get("swap", 0.0)), 2)
+
+        if d_type == 2:  # DEAL_TYPE_BALANCE (Nạp / Rút)
+            if not seen_initial and float(d.get("profit", 0.0)) > 0:
+                seen_initial = True
+                initial_deposit = round(float(d["profit"]), 2)
+                running_bal += initial_deposit
+                curve.append({
+                    "time": ts,
+                    "time_vn": d.get("time_vn", ""),
+                    "label": "Nạp đầu",
+                    "growth_pct": 0.0,
+                    "balance": round(running_bal, 2),
+                    "equity": round(running_bal, 2),
+                    "pnl_usd": 0.0,
+                    "event": f"Initial Deposit +${initial_deposit:,.2f}",
+                })
+            else:
+                amt = float(d.get("profit", 0.0))
+                if amt >= 0:
+                    deposits += amt
+                    ev_txt = f"Nạp thêm +${amt:,.2f}"
+                else:
+                    withdrawals += abs(amt)
+                    ev_txt = f"Rút tiền -${abs(amt):,.2f}"
+                running_bal += amt
+                curve.append({
+                    "time": ts,
+                    "time_vn": d.get("time_vn", ""),
+                    "label": "Nạp/Rút",
+                    "growth_pct": round((growth_factor - 1.0) * 100.0, 2),
+                    "balance": round(running_bal, 2),
+                    "equity": round(running_bal, 2),
+                    "pnl_usd": 0.0,
+                    "event": ev_txt,
+                })
+        elif d_type in (0, 1):
+            is_council = int(d.get("magic", 0) or 0) == magic
+            trade_row = {
+                **d,
+                "net_profit": pnl_net,
+                "is_council": is_council,
+            }
+            trade_deals_all.append(trade_row)
+            # Lệnh đóng hoặc đóng một phần (entry 1=OUT, 2=INOUT, 3=OUT_BY) hoặc có net pnl khác 0
+            if d_entry in (1, 2, 3) or abs(pnl_net) > 1e-9:
+                base_before = max(running_bal, 1.0)
+                if running_bal > 0:
+                    growth_factor *= max(0.01, 1.0 + pnl_net / base_before)
+                running_bal += pnl_net
+                closed_trades.append(trade_row)
+                curve.append({
+                    "time": ts,
+                    "time_vn": d.get("time_vn", ""),
+                    "label": str(d.get("symbol", "")),
+                    "growth_pct": round((growth_factor - 1.0) * 100.0, 2),
+                    "balance": round(running_bal, 2),
+                    "equity": round(running_bal, 2),
+                    "pnl_usd": pnl_net,
+                    "event": f"{d.get('symbol')} {d.get('side')} ({pnl_net:+.2f}$)",
+                })
+        elif d_type in (3, 4, 5, 6) and abs(pnl_net) > 1e-9:
+            base_before = max(running_bal, 1.0)
+            if running_bal > 0:
+                growth_factor *= max(0.01, 1.0 + pnl_net / base_before)
+            running_bal += pnl_net
+
+    # Fallback khi chưa kết nối MT5 (ví dụ chạy unit test)
+    if initial_deposit <= 0 and balance_now > 0:
+        initial_deposit = round(balance_now, 2)
+        running_bal = balance_now
+
+    # Ghi & đọc snapshot equity 15 phút/lần vào logs/equity_history.jsonl để vẽ đường cong mượt cả khi đang giữ lệnh mở
+    hist_file = root / "logs" / "equity_history.jsonl"
+    now_ts = int(now_utc.timestamp())
+    snaps: list[dict[str, Any]] = []
+    if hist_file.exists():
+        for ln in hist_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                snaps.append(json.loads(ln))
+            except Exception:
+                continue
+
+    net_deposit = initial_deposit + deposits - withdrawals
+    total_profit = round(equity_now - net_deposit, 2) if net_deposit > 0 else round(floating_now, 2)
+    closed_profit = round(sum(t["net_profit"] for t in closed_trades), 2)
+    # Growth % chuẩn MQL5 (time-weighted trên số dư thực trước khi cộng thả nổi)
+    base_eq_denom = max(balance_now, initial_deposit, 1.0)
+    live_growth_factor = growth_factor * max(0.01, 1.0 + floating_now / base_eq_denom) if (equity_now > 0 and net_deposit > 0) else growth_factor
+    growth_pct = round((live_growth_factor - 1.0) * 100.0, 2) if net_deposit > 0 else 0.0
+
+    if equity_now > 0:
+        last_snap_ts = int(snaps[-1].get("time", 0)) if snaps else 0
+        if (now_ts - last_snap_ts) >= 900 or not snaps:
+            new_snap = {
+                "time": now_ts,
+                "time_vn": now_utc.astimezone(ICT).strftime("%Y-%m-%d %H:%M"),
+                "balance": round(balance_now, 2),
+                "equity": round(equity_now, 2),
+                "growth_pct": growth_pct,
+                "margin_load_pct": round((margin_now / equity_now) * 100.0, 2) if equity_now > 0 else 0.0,
+            }
+            try:
+                hist_file.parent.mkdir(parents=True, exist_ok=True)
+                with hist_file.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(new_snap, ensure_ascii=False) + "\n")
+                snaps.append(new_snap)
+            except OSError:
+                pass
+
+    # Gộp các mốc equity snapshot vào đường cong nếu chưa có hoặc nằm sau deal cuối
+    last_deal_t = curve[-1]["time"] if curve else 0
+    for sn in snaps[-120:]:
+        st = int(sn.get("time", 0) or 0)
+        if st > last_deal_t:
+            curve.append({
+                "time": st,
+                "time_vn": sn.get("time_vn", ""),
+                "label": str(sn.get("time_vn", ""))[5:16],
+                "growth_pct": float(sn.get("growth_pct", 0.0)),
+                "balance": float(sn.get("balance", balance_now)),
+                "equity": float(sn.get("equity", equity_now)),
+                "pnl_usd": round(float(sn.get("equity", equity_now)) - float(sn.get("balance", balance_now)), 2),
+                "event": "Snapshot định kỳ",
+            })
+
+    if equity_now > 0 and (not curve or abs(curve[-1]["equity"] - equity_now) > 0.01 or abs(now_ts - curve[-1]["time"]) > 60):
+        curve.append({
+            "time": now_ts,
+            "time_vn": now_utc.astimezone(ICT).strftime("%Y-%m-%d %H:%M"),
+            "label": "Hiện tại",
+            "growth_pct": growth_pct,
+            "balance": round(balance_now, 2),
+            "equity": round(equity_now, 2),
+            "pnl_usd": round(floating_now, 2),
+            "event": f"Live Equity (${equity_now:,.2f})",
+        })
+
+    # Tính Max Drawdown & Max Deposit Load trên đường cong
+    peak_eq = 0.0
+    max_curve_dd = dd_pct
+    for pt in curve:
+        eq_p = float(pt.get("equity", 0.0) or 0.0)
+        if eq_p > peak_eq:
+            peak_eq = eq_p
+        if peak_eq > 0 and eq_p > 0:
+            max_curve_dd = max(max_curve_dd, ((peak_eq - eq_p) / peak_eq) * 100.0)
+    curr_margin_load = round((margin_now / equity_now) * 100.0, 2) if equity_now > 0 else 0.0
+    max_deposit_load = max([curr_margin_load] + [float(sn.get("margin_load_pct", 0.0) or 0.0) for sn in snaps])
+
+    # Thống kê lệnh đóng + lệnh mở
+    n_closed = len(closed_trades)
+    wins = [t["net_profit"] for t in closed_trades if t["net_profit"] > 0]
+    losses = [t["net_profit"] for t in closed_trades if t["net_profit"] < 0]
+    gross_win = sum(wins)
+    gross_loss = abs(sum(losses))
+    profit_factor = round(gross_win / gross_loss, 2) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0)
+    win_pct = round((len(wins) / n_closed) * 100.0, 1) if n_closed > 0 else (100.0 if floating_now > 0 and positions else 0.0)
+    loss_pct = round((len(losses) / n_closed) * 100.0, 1) if n_closed > 0 else 0.0
+
+    # Algo trading % tính trên cả lệnh đã thực hiện + vị thế mở
+    algo_pool = closed_trades if closed_trades else (trade_deals_all or positions)
+    algo_count = sum(1 for x in algo_pool if int(x.get("magic", 0) or 0) == magic or bool(x.get("is_council")))
+    algo_pct = round((algo_count / len(algo_pool)) * 100.0, 1) if algo_pool else 100.0
+
+    days_active = max(1.0, (now_ts - first_ts) / 86400.0) if first_ts and now_ts > first_ts else 1.0
+    weeks_active = max(1, int(round(days_active / 7.0)))
+    activity_pct = round(min(100.0, max(len(positions) * 8.0, (len(algo_pool) / days_active) * 25.0)), 1) if algo_pool else 0.0
+
+    radar = [
+        {"key": "algo", "label": f"Algo trading: {algo_pct:.1f}%", "value": min(100.0, algo_pct)},
+        {"key": "profit_trades", "label": f"Profit Trades: {win_pct:.1f}%", "value": min(100.0, win_pct)},
+        {"key": "loss_trades", "label": f"Loss Trades: {loss_pct:.1f}%", "value": min(100.0, loss_pct)},
+        {"key": "activity", "label": f"Trading activity: {activity_pct:.1f}%", "value": min(100.0, activity_pct)},
+        {"key": "deposit_load", "label": f"Max deposit load: {max_deposit_load:.1f}%", "value": min(100.0, max_deposit_load)},
+        {"key": "drawdown", "label": f"Max drawdown: {max_curve_dd:.1f}%", "value": min(100.0, max_curve_dd)},
+    ]
+
+    return {
+        "summary": {
+            "initial_deposit": round(initial_deposit, 2),
+            "deposits": round(deposits, 2),
+            "withdrawals": round(withdrawals, 2),
+            "net_deposit": round(net_deposit, 2),
+            "balance": round(balance_now, 2),
+            "equity": round(equity_now, 2),
+            "closed_profit": round(closed_profit, 2),
+            "floating_profit": round(floating_now, 2),
+            "total_profit": round(total_profit, 2),
+            "growth_pct": growth_pct,
+            "algo_pct": algo_pct,
+            "win_pct": win_pct,
+            "loss_pct": loss_pct,
+            "total_trades": n_closed,
+            "open_trades": len(positions),
+            "win_trades": len(wins),
+            "loss_trades": len(losses),
+            "profit_factor": profit_factor,
+            "expected_payoff": round(closed_profit / n_closed, 2) if n_closed > 0 else round(floating_now, 2),
+            "best_trade_usd": round(max(wins), 2) if wins else round(max([0.0] + [float(p.get("profit", 0.0)) for p in positions]), 2),
+            "worst_trade_usd": round(min(losses), 2) if losses else round(min([0.0] + [float(p.get("profit", 0.0)) for p in positions]), 2),
+            "avg_win_usd": round(sum(wins) / len(wins), 2) if wins else 0.0,
+            "avg_loss_usd": round(sum(losses) / len(losses), 2) if losses else 0.0,
+            "max_drawdown_pct": round(max_curve_dd, 2),
+            "max_deposit_load_pct": round(max_deposit_load, 2),
+            "curr_deposit_load_pct": curr_margin_load,
+            "portfolio_heat_pct": round(port_heat_pct, 2),
+            "activity_pct": activity_pct,
+            "weeks_active": weeks_active,
+            "days_active": round(days_active, 1),
+            "first_trade_vn": datetime.fromtimestamp(first_ts, tz=timezone.utc).astimezone(ICT).strftime("%Y-%m-%d %H:%M") if first_ts else "",
+            "r_count": r_journal_stats.get("count", 0),
+            "r_total": r_journal_stats.get("total_r", 0.0),
+        },
+        "radar": radar,
+        "curve": curve,
+        "history": list(reversed(trade_deals_all)),
+    }
 
 
 def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, Any]:
@@ -384,6 +662,18 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
     brief_md_path = root / "reports" / "council_brief.md"
     brief_md = redact_secrets(brief_md_path.read_text(encoding="utf-8", errors="ignore")) if brief_md_path.exists() else ""
 
+    mql5_analytics = _compute_mql5_analytics(
+        root=root,
+        acc=acc,
+        positions=enriched_positions,
+        all_deals=mt5_snap.get("all_deals", []),
+        magic=int(nguong.get("magic", 0)),
+        dd_pct=dd_pct,
+        port_heat_pct=port_heat_pct,
+        r_journal_stats=r_journal_stats,
+        now_utc=now_utc,
+    )
+
     return {
         "server_time_vn": now_vn.strftime("%Y-%m-%d %H:%M:%S +07:00"),
         "trad_market_open": is_traditional_market_open_utc(now_utc),
@@ -464,6 +754,7 @@ def build_dashboard_state(root: Path, read_live_mt5: bool = True) -> dict[str, A
         "deals_7d": mt5_snap.get("deals_7d", []),
         "flow_events": flow_events,
         "brief_md": brief_md,
+        "mql5": mql5_analytics,
         "pytest": dict(_PYTEST_STATE),
     }
 
