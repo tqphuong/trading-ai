@@ -229,3 +229,31 @@ def test_news_calendar_nfp_blocks_gate9_and_confluence_cap(tmp_path):
         equity_day_file=tmp_path / "eq_day.json", news_windows_ict=wins_q, now_utc=quiet_utc,
     )
     assert res_ok.passed and res_ok.risk_usd <= 40.0
+
+
+def test_reconciler_ignores_server_tp_sl_and_partial_close_deals_but_catches_rogue_open(tmp_path):
+    from core import reconciler
+    import time
+
+    log_path = tmp_path / "luong.jsonl"
+    stop_file = tmp_path / "STOP"
+    magic = 26112701
+    now_ts = int(time.time())
+    log_path.write_text(
+        json.dumps({"id": "0c3b35b1", "trang_thai": "DA_KHOP", "luc_utc": datetime.now(timezone.utc).isoformat()}) + "\n",
+        encoding="utf-8",
+    )
+
+    mt5 = execution_mt5.PaperMT5Adapter(balance=2000.0, is_demo=True)
+    mt5._deals = [
+        execution_mt5.DealInfo(101, "USDJPYm", 0.14, 159.291, magic, "ai-0c3b35b1", now_ts, 0.0, position_id=551, entry=0),
+        execution_mt5.DealInfo(102, "USDJPYm", 0.07, 159.900, magic, "ai-cls-ptp1r", now_ts, 40.0, position_id=551, entry=1),
+        execution_mt5.DealInfo(103, "USDJPYm", 0.07, 160.614, magic, "[tp 160.614]", now_ts, 75.31, position_id=551, entry=1),
+    ]
+    rep_ok = reconciler.reconcile_post_trade_three_way(log_path, mt5, magic, stop_file=stop_file)
+    assert rep_ok.ok and not rep_ok.rogue_mt5_ids and not stop_file.exists()
+
+    # Deal mở lệnh lậu (entry=0, không tag ai-) PHẢI bị bắt STOP ngay!
+    mt5._deals.append(execution_mt5.DealInfo(104, "XAUUSDm", 0.05, 3600.0, magic, "manual", now_ts, 0.0, position_id=999, entry=0))
+    rep_bad = reconciler.reconcile_post_trade_three_way(log_path, mt5, magic, stop_file=stop_file)
+    assert not rep_bad.ok and "NO_TAG_104" in rep_bad.rogue_mt5_ids and stop_file.exists()

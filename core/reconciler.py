@@ -111,14 +111,34 @@ def reconcile_post_trade_three_way(
         return PostTradeReconcileReport(ok=False, stop_triggered=True)
 
     mt5_by_id: dict[str, list[Any]] = {}
+    known_pos_ids: set[int] = set()
     for d in deals:
         if getattr(d, "magic", None) == magic:
             cmt = str(getattr(d, "comment", ""))
-            if cmt.startswith("ai-"):
+            if cmt.startswith("ai-") and not cmt.startswith("ai-cls-"):
                 base_id = cmt[3:].split("-")[0]
                 mt5_by_id.setdefault(base_id, []).append(d)
-            else:
-                mt5_by_id.setdefault(f"NO_TAG_{getattr(d, 'ticket', 0)}", []).append(d)
+                pos_id = int(getattr(d, "position_id", 0) or 0)
+                if pos_id > 0:
+                    known_pos_ids.add(pos_id)
+
+    for d in deals:
+        if getattr(d, "magic", None) != magic:
+            continue
+        cmt = str(getattr(d, "comment", ""))
+        if cmt.startswith("ai-") and not cmt.startswith("ai-cls-"):
+            continue
+        entry_type = int(getattr(d, "entry", 0) or 0)
+        pos_id = int(getattr(d, "position_id", 0) or 0)
+        # Deal đóng lệnh (DEAL_ENTRY_OUT=1 / INOUT=2) do TP/SL server hoặc Partial/Time-Stop của Position Manager là hợp lệ
+        if entry_type in (1, 2) and (
+            cmt.startswith("ai-cls-")
+            or cmt.startswith("[tp")
+            or cmt.startswith("[sl")
+            or (pos_id > 0 and pos_id in known_pos_ids)
+        ):
+            continue
+        mt5_by_id.setdefault(f"NO_TAG_{getattr(d, 'ticket', 0)}", []).append(d)
 
     log_final_state: dict[str, str] = {}
     log_last_ts: dict[str, int] = {}
