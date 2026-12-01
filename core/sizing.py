@@ -112,11 +112,12 @@ def resolve_risk_budget(
     broker_balance_usd: float,
     config: dict,
     cro_risk_multiplier: float = 1.0,
+    symbol: str | None = None,
 ) -> tuple[float, float, str | None]:
     """Tính ngân sách rủi ro (USD) và Vốn tham chiếu (Bankroll) theo 2 chế độ:
     - `pct_equity`: % trên min(balance, equity) MT5 (mặc định Trade Lab).
-    - `fixed_usd` (Capped Collateral): SL cố định (vd $20/lệnh) trên `virtual_bankroll_usd` (vd $2,000),
-      trong khi chỉ cần để $500 trên sàn MT5 để chống rủi ro sàn hack/bùng!
+    - `fixed_usd` (Capped Collateral): SL cố định (vd $20/lệnh, hỗ trợ trần riêng theo mã như XAUUSD=$40)
+      trên `virtual_bankroll_usd` (vd $2,000), trong khi chỉ cần để $500 trên sàn MT5 để chống rủi ro sàn hack/bùng!
       Vẫn bị khóa cứng bởi trần Hiến pháp: <= 2% Virtual Bankroll VÀ <= `max_collateral_risk_pct`% vốn sàn.
     """
     mult = max(0.0, min(1.0, float(cro_risk_multiplier)))
@@ -126,7 +127,11 @@ def resolve_risk_budget(
         return 0.0, 0.0, "Vốn sàn <= 0 hoặc CRO multiplier <= 0"
 
     if mode == "fixed_usd":
-        fixed_usd = float(config.get("risk_per_trade_usd", 0.0))
+        by_sym = config.get("risk_per_trade_usd_by_symbol") or {}
+        if symbol and str(symbol) in by_sym:
+            fixed_usd = float(by_sym[str(symbol)])
+        else:
+            fixed_usd = float(config.get("risk_per_trade_usd", 0.0))
         bankroll = float(config.get("virtual_bankroll_usd", 0.0))
         if fixed_usd <= 0 or bankroll <= 0:
             return 0.0, 0.0, "Thiếu risk_per_trade_usd hoặc virtual_bankroll_usd > 0 cho chế độ fixed_usd"

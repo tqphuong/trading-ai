@@ -527,7 +527,7 @@ class ZeroTrustCouncil:
         eval_entry = float(tick.ask if dx["hanh_dong"] == "MUA" else tick.bid) if tick is not None else float(dx["entry"])
         sym_vol = market_brief.get("symbols", {}).get(dx["ma"], {}).get("ewma_vol_annual") if market_brief else None
         fixed_usd_ov, resolved_bankroll, _ = sizing.resolve_risk_budget(
-            float(acc.equity), float(acc.balance), self.nguong, cro_risk_multiplier=1.0
+            float(acc.equity), float(acc.balance), self.nguong, cro_risk_multiplier=1.0, symbol=dx["ma"]
         )
         cro_bankroll = (
             max(float(acc.equity), float(resolved_bankroll) + (float(acc.equity) - day_eq))

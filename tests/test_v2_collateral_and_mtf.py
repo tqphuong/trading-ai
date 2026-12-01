@@ -88,10 +88,16 @@ def test_capped_collateral_500_allows_fixed_20_usd_and_blocks_constitutional_vio
         "virtual_bankroll_usd": 2000.0,
         "max_collateral_risk_pct": 8.0,
     }
-    budget, bankroll, err = sizing.resolve_risk_budget(500.0, 500.0, cfg, cro_risk_multiplier=1.0)
+    budget, bankroll, err = sizing.resolve_risk_budget(500.0, 500.0, cfg, cro_risk_multiplier=1.0, symbol="EURUSD")
     assert err is None
     assert budget == 20.0
     assert bankroll == 2000.0
+
+    # Phương án 2: XAUUSD có trần riêng $40 (<= 2% * $2,000 = $40 và <= 8% * $500 = $40)
+    cfg_xau = {**cfg, "risk_per_trade_usd_by_symbol": {"XAUUSD": 40.0}}
+    b_xau, _, err_xau = sizing.resolve_risk_budget(500.0, 500.0, cfg_xau, cro_risk_multiplier=1.0, symbol="XAUUSD")
+    assert err_xau is None
+    assert b_xau == 40.0
 
     # Vượt 2% Bankroll ($25 > 2% * $1,000 = $20) phải bị khóa Hiến pháp!
     bad_cfg = {
@@ -113,6 +119,30 @@ def test_capped_collateral_500_allows_fixed_20_usd_and_blocks_constitutional_vio
     )
     assert cro_res.decision == "APPROVE"
     assert cro_res.risk_multiplier == 1.0
+
+
+def test_xauusd_option2_40usd_executes_on_500_collateral(tmp_path):
+    now_utc = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    council, mt5 = _setup_v2_council(tmp_path, balance=500.0, bankroll=2000.0, fixed_usd=20.0, leverage=200)
+    mt5.set_tick("XAUUSD", 3605.00, 3605.20)
+    p = {
+        "ma": "XAUUSD",
+        "khung": "H4",
+        "thoi_diem_utc": now_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "hanh_dong": "BAN",
+        "entry": 3605.00,
+        "sl": 3635.00,  # 30 USD/oz -> 0.01 lot tốn $30.20 (vượt $20 chung, nhưng ĐẠT <= $40 riêng XAUUSD!)
+        "tp": 3530.00,
+        "phien_ban_prompt": ZeroTrustCouncil.PROMPT_VERSION,
+        "chien_luoc": "session_break_h4",
+        "bang_chung_so": {"exit_mode": "be_2r"},
+        "ly_do_ngan": "Test Phương án 2 XAUUSD trần riêng $40 trên vốn sàn $500",
+    }
+    pf = tmp_path / "de_xuat" / "xau_40.json"
+    pf.write_text(json.dumps(p), encoding="utf-8")
+    res = council.process_proposal_file(pf, now_utc=now_utc)
+    assert res["status"] == "DA_KHOP", f"Expected XAUUSD DA_KHOP with $40 limit, got {res}"
+    assert res["lot"] == 0.01
 
 
 def test_500_collateral_fixed_20_executes_valid_fx_h4_and_enforces_free_margin_guard(tmp_path):

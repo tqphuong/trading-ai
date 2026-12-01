@@ -368,6 +368,7 @@ def run_ten_pre_trade_gates(
         broker_balance_usd=float(acc.balance),
         config=config,
         cro_risk_multiplier=cro_risk_multiplier,
+        symbol=ma,
     )
     if budget_err:
         return GateCheckResult(False, reasons + [f"[Cổng 10] {budget_err}"], broker_symbol=ma_broker, live_price=live_price, live_spread=live_spread)
