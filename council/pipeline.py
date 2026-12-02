@@ -771,11 +771,33 @@ class ZeroTrustCouncil:
                     timeframe=str(dx.get("khung", "D1")),
                 )
 
+        ev = dx.get("bang_chung_so") if isinstance(dx.get("bang_chung_so"), dict) else {}
+        exit_mode_lbl = str(ev.get("exit_mode", "be_2r"))
+        sym_lbl = f"{dx['ma']} ({g2.broker_symbol}) {dx.get('khung', 'D1')} {dx['hanh_dong']}"
         if exec_status == "KHONG_RO":
             append_stop_reason(self.stop_file, f"KHONG_RO ({prop_id}): cần Agent 4 đối soát trước khi xóa STOP")
-            self._notify(f"{prop_id} KHONG_RO ({exec_detail}) -> ĐÃ BẬT STOP. Chạy đối soát trước khi mở lại!")
+            self._notify(f"{prop_id} [{sym_lbl}] KHONG_RO (vol {final_lot} · {exec_detail}) -> ĐÃ BẬT STOP. Chạy đối soát trước khi mở lại!")
+        elif exec_status == "DA_KHOP":
+            ord_tok, deal_tok, px_disp = "", "", str(dx.get("entry", ""))
+            for tok in exec_detail.split():
+                if tok.startswith("order="):
+                    ord_tok = tok
+                elif tok.startswith("deal="):
+                    deal_tok = tok
+                elif tok.startswith("price="):
+                    try:
+                        px_disp = f"{float(tok.split('=', 1)[1]):.5f}".rstrip("0").rstrip(".")
+                    except ValueError:
+                        px_disp = tok.split("=", 1)[1]
+            self._notify(
+                f"KHỚP LỆNH {prop_id} | {sym_lbl}\n"
+                f"Vol: {final_lot} lot · Rủi ro: ${g2.risk_usd:.2f}\n"
+                f"Giá: {px_disp} · SL: {dx['sl']} · TP: {dx['tp']}\n"
+                f"Chiến lược: {dx.get('chien_luoc', 'D1')} ({exit_mode_lbl})\n"
+                f"{ord_tok} {deal_tok}".strip()
+            )
         else:
-            self._notify(f"{prop_id} {exec_status}: {exec_detail}")
+            self._notify(f"{prop_id} [{sym_lbl}] {exec_status} (vol {final_lot}): {exec_detail}")
 
         if muc == 3 and self._orders_sent_today(now2_utc) >= int(self.nguong.get("tran_lenh_moi_ngay", 3)):
             append_stop_reason(self.stop_file, "Mức 3: đạt trần lệnh mỗi ngày — chờ con người rà soát")
@@ -936,7 +958,7 @@ class ZeroTrustCouncil:
         if not ok_cro1 or cro1 is None:
             self._log_flow(prop_id, "CHAN", cro1_msg)
             self._log_decision_jsonl(dx, "chan_cro", latency_sec=time.perf_counter() - t0, error_msg=cro1_msg)
-            self._notify(f"{prop_id} {cro1_msg}")
+            self._notify(f"{prop_id} ({dx['ma']} {dx.get('khung', 'D1')} {dx['hanh_dong']}) {cro1_msg}")
             return {"id": prop_id, "status": "CHAN", "reason": cro1_msg}
 
         # CODE FIREWALL #2 — KIỂM LẦN 1 (10 điều kiện tất định + News Calendar)
@@ -962,7 +984,7 @@ class ZeroTrustCouncil:
             msg = "; ".join(g1.reasons)
             self._log_flow(prop_id, "CHAN", msg)
             self._log_decision_jsonl(dx, "chan_10gates", latency_sec=time.perf_counter() - t0, error_msg=msg)
-            self._notify(f"{prop_id} bị chặn (Lần 1): {msg}")
+            self._notify(f"{prop_id} ({dx['ma']} {dx.get('khung', 'D1')} {dx['hanh_dong']}) bị chặn (Lần 1): {msg}")
             return {"id": prop_id, "status": "CHAN", "reason": msg}
 
         lot_approved = g1.lot
