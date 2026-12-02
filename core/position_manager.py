@@ -397,7 +397,7 @@ def sync_and_manage_positions(
             m = meta[tk]
             tk_int = int(tk)
             pid = str(m.get("proposal_id", ""))
-            # Tìm deal đóng tương ứng (qua position_id của MT5 hoặc comment close của PaperMT5Adapter)
+            # Chỉ gom các deal đóng thuộc ĐÚNG position_id == tk_int (hoặc comment ai-<pid>-close/partial trên PaperMT5Adapter)
             matching_deals = [
                 d for d in deals
                 if (
@@ -405,14 +405,11 @@ def sync_and_manage_positions(
                     and getattr(d, "entry", 1) in (1, 2)  # DEAL_ENTRY_OUT / INOUT
                 )
                 or (
-                    str(getattr(d, "comment", "")).startswith(f"ai-{pid}-close")
-                    or str(getattr(d, "comment", "")).startswith(f"ai-{pid}-partial")
-                )
-                or (
-                    getattr(d, "magic", None) == magic
-                    and str(getattr(d, "symbol", "")) == m["symbol"]
-                    and abs(float(getattr(d, "profit", 0.0))) > 0
-                    and int(getattr(d, "ticket", 0)) != tk_int + 500000
+                    int(getattr(d, "position_id", 0) or 0) == 0
+                    and (
+                        str(getattr(d, "comment", "")).startswith(f"ai-{pid}-close")
+                        or str(getattr(d, "comment", "")).startswith(f"ai-{pid}-partial")
+                    )
                 )
             ]
             net_pnl = sum(

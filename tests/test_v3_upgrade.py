@@ -257,3 +257,42 @@ def test_reconciler_ignores_server_tp_sl_and_partial_close_deals_but_catches_rog
     mt5._deals.append(execution_mt5.DealInfo(104, "XAUUSDm", 0.05, 3600.0, magic, "manual", now_ts, 0.0, position_id=999, entry=0))
     rep_bad = reconciler.reconcile_post_trade_three_way(log_path, mt5, magic, stop_file=stop_file)
     assert not rep_bad.ok and "NO_TAG_104" in rep_bad.rogue_mt5_ids and stop_file.exists()
+
+
+def test_auto_journal_does_not_sum_previous_closed_deals_on_same_symbol(tmp_path):
+    shutil.copytree(REPO_ROOT / "config", tmp_path / "config")
+    nguong = json.loads((tmp_path / "config" / "nguong.json").read_text(encoding="utf-8-sig"))
+    nguong["ten_ma_broker"] = {k: k for k in nguong["ten_ma_broker"]}
+    magic = int(nguong["magic"])
+    state_dir = tmp_path / "state"
+    journal_dir = tmp_path / "journal"
+    state_dir.mkdir()
+    journal_dir.mkdir()
+
+    mt5 = execution_mt5.PaperMT5Adapter(balance=2000.0, is_demo=True)
+    mt5.symbols["USDJPY"] = execution_mt5.SymbolInfo("USDJPY", 1000.0, 0.001, 0.001, 0.62, digits=3)
+    mt5.set_tick("USDJPY", 161.400, 161.423)
+
+    # Giả lập đã có 1 lệnh cũ trên cùng USDJPY từng thắng +$115.31 trong lịch sử deals
+    import time
+    now_ts = int(time.time())
+    mt5._deals.append(
+        execution_mt5.DealInfo(4796583885, "USDJPY", 0.14, 160.614, magic, "[tp 160.614]", now_ts, 115.31, position_id=551263, entry=1)
+    )
+
+    res = mt5.order_send({"symbol": "USDJPY", "type": mt5.ORDER_TYPE_BUY, "volume": 0.04, "sl": 160.785, "tp": 164.000, "magic": magic, "comment": "ai-080af062"})
+    position_manager.register_opened_trade(
+        meta_path=state_dir / "trade_meta.json",
+        ticket=res.order, proposal_id="080af062", broker_symbol="USDJPY", canonical="USDJPY",
+        side="MUA", volume=0.04, entry=161.423, sl_initial=160.785, tp_initial=164.000,
+        risk_usd_initial=20.0, strategy="xau12_donchian_55_20", exit_mode="be_2r", timeframe="H4",
+    )
+
+    # Giá sập chạm SL -> đóng lỗ (KHÔNG được cộng +$115.31 của lệnh cũ!)
+    mt5.set_tick("USDJPY", 160.785, 160.800)
+    assert len(mt5.positions_get()) == 0
+    rep = position_manager.sync_and_manage_positions(mt5, {}, nguong, state_dir, journal_dir)
+    assert rep["journaled"] == 1
+    rows = list(csv.DictReader((journal_dir / "r-lenh.csv").open("r", encoding="utf-8")))
+    assert float(rows[0]["net_pnl_usd"]) < 0.0
+    assert float(rows[0]["r"]) < 0.0
