@@ -320,3 +320,45 @@ def test_auto_journal_does_not_sum_previous_closed_deals_on_same_symbol(tmp_path
     rows = list(csv.DictReader((journal_dir / "r-lenh.csv").open("r", encoding="utf-8")))
     assert float(rows[0]["net_pnl_usd"]) < 0.0
     assert float(rows[0]["r"]) < 0.0
+
+
+def test_drift_watchdog_ignores_benign_protective_blocks_and_agent2_skips_late_h4(tmp_path):
+    from core import drift_monitor
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    benign_recs = [
+        {
+            "t_utc": f"2026-12-03T1{i}:00:00Z", "mo_hinh": "deterministic-council-v1", "prompt": "council-spec-v1#initial",
+            "dau_ra": {"ma": "XAUUSD", "hanh_dong": "MUA", "ly_do_ngan": "X" * 60},
+            "kiem": "chan_10gates",
+            "loi": "[Cổng 6] Giá live 3761.7 đã chạy xa entry 3737.3 (> 3.0); [Cổng 10] Lot tính ra (0.0) dưới mức tối thiểu 0.01 (ngân sách $40.00 không đủ)",
+            "tre_giay": {"mo_hinh": 0.02}, "chi_phi_usd": 0.0,
+        }
+        for i in range(6)
+    ]
+    (logs / "quyet-dinh-2026-12.jsonl").write_text("\n".join(json.dumps(r) for r in benign_recs), encoding="utf-8")
+    stop_file = tmp_path / "STOP"
+    rep = drift_monitor.evaluate_weekly_drift(
+        logs_dir=logs,
+        band_config_path=REPO_ROOT / "config" / "dai-binh-thuong.json",
+        stop_file=stop_file,
+        auto_stop_on_breach=True,
+    )
+    assert rep.status == "GIU_MUC_HIEN_TAI"
+    assert not rep.stop_triggered and not stop_file.exists()
+    assert rep.metrics["chan_bao_ve"] == 6
+    assert rep.metrics["ti_le_bi_chan"] == 0.0
+
+    # Kiểm Agent 2 tự bỏ qua nến H4 đóng trễ > 45 phút (né đu giá)
+    shutil.copytree(REPO_ROOT / "config", tmp_path / "config")
+    mt5 = execution_mt5.PaperMT5Adapter(balance=2000.0, is_demo=True)
+    council = ZeroTrustCouncil(root_dir=tmp_path, mt5_adapter=mt5, approval_gate=LocalMockApprovalGate(stop_file=stop_file))
+    h4 = _make_ohlc(n=220, freq="4h", seed=44)
+    # Nến H4 cuối là 08:00 UTC (đóng lúc 12:00 UTC), quét ở 15:30 UTC -> trễ 210 phút (> 45p)
+    h4.index = pd.date_range(end=pd.Timestamp("2026-12-03 08:00:00", tz="UTC"), periods=len(h4), freq="4h")
+    ref_late = datetime(2026, 12, 3, 15, 30, tzinfo=timezone.utc)
+    brief = {"all_safe": True, "trad_market_open": True, "symbols": {}, "symbols_h4": {"EURUSD": {"safe": True}}}
+    sigs, props = council.run_agent2_scan_proposals({}, brief, now_utc=ref_late, ohlc_h4_map={"EURUSD": h4})
+    assert sigs == []
+    assert len(props) == 1 and props[0]["hanh_dong"] == "DUNG_NGOAI" and props[0]["chien_luoc"] == "stale_bar_skip"

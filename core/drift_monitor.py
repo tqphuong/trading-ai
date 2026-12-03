@@ -103,6 +103,30 @@ class DriftReport:
     stop_triggered: bool = False
 
 
+def _is_benign_protective_block(rec: dict[str, Any]) -> bool:
+    """Phân biệt chặn bảo vệ thị trường bình thường (giá chạy xa, min-lot tài khoản nhỏ, tin đỏ, đủ trần vị thế)
+    với lỗi hệ thống thật (vi phạm schema, mất kết nối MT5, lỗi CRO/parity, lỗ ngày) để tránh dựng STOP lặp vô tận."""
+    if rec.get("kiem") != "chan_10gates":
+        return False
+    err = str(rec.get("loi") or "").strip()
+    if not err:
+        return False
+    parts = [p.strip() for p in err.split(";") if p.strip()]
+    if not parts:
+        return False
+    for p in parts:
+        is_ok_guard = (
+            ("[Cổng 5]" in p)
+            or ("[Cổng 6]" in p and "đã chạy xa entry" in p)
+            or ("[Cổng 7]" in p and "vị thế mở" in p)
+            or ("[Cổng 9]" in p)
+            or ("[Cổng 10]" in p and ("dưới mức tối thiểu" in p or "đã đủ trần" in p or "Free Margin" in p))
+        )
+        if not is_ok_guard:
+            return False
+    return True
+
+
 def evaluate_weekly_drift(
     logs_dir: Path,
     band_config_path: Path,
@@ -160,7 +184,11 @@ def evaluate_weekly_drift(
     recs = weeks[wkey]
     outputs = [r["dau_ra"] for r in recs if isinstance(r.get("dau_ra"), dict)]
     n_proposals = sum(1 for o in outputs if o.get("hanh_dong") in ("MUA", "BAN"))
-    n_blocked = sum(1 for r in recs if str(r.get("kiem", "")).startswith("chan"))
+    n_benign_blocked = sum(1 for r in recs if _is_benign_protective_block(r))
+    n_blocked = sum(
+        1 for r in recs
+        if str(r.get("kiem", "")).startswith("chan") and not _is_benign_protective_block(r)
+    )
     latencies = [
         float(r["tre_giay"]["mo_hinh"])
         for r in recs
@@ -190,6 +218,7 @@ def evaluate_weekly_drift(
         "khong_quyet_dinh": sum(1 for r in recs if r.get("kiem") == "khong_quyet_dinh"),
         "vi_pham_schema": sum(1 for r in recs if r.get("kiem") == "vi_pham_schema"),
         "de_xuat_bi_chan": n_blocked,
+        "chan_bao_ve": n_benign_blocked,
         "ti_le_bi_chan": round(n_blocked / n_proposals, 3) if n_proposals >= min_block_samples else None,
         "do_dai_ly_do_tb": round(statistics.mean(reason_lens), 1) if reason_lens else 0.0,
         "tre_mo_hinh_p50_giay": round(statistics.median(latencies), 3) if latencies else 0.0,

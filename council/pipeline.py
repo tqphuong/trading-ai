@@ -424,6 +424,28 @@ class ZeroTrustCouncil:
                 if skip_already_processed_bars and last_bars.get(bar_key) == bar_id:
                     continue
 
+                # Chốt né đu giá trễ nhịp H4 (sau khi máy mới bật / server restart lệch giờ đóng nến > 45 phút)
+                max_h4_delay = float(self.nguong.get("han_tre_nen_h4_phut", 45.0))
+                if tf_name == "H4" and max_h4_delay > 0:
+                    bar_close_utc = pd.to_datetime(df.index[-1], utc=True) + pd.Timedelta(hours=4)
+                    late_min = (ref_utc - bar_close_utc).total_seconds() / 60.0
+                    if late_min > max_h4_delay:
+                        proposals.append({
+                            "ma": sym,
+                            "khung": tf_name,
+                            "thoi_diem_utc": ref_utc.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                            "hanh_dong": "DUNG_NGOAI",
+                            "entry": None,
+                            "sl": None,
+                            "tp": None,
+                            "phien_ban_prompt": self.PROMPT_VERSION,
+                            "chien_luoc": "stale_bar_skip",
+                            "ly_do_ngan": f"Bỏ qua nến H4 đóng {bar_id[:16]} đã trễ {late_min:.0f}p (> {max_h4_delay:.0f}p, né đu giá)",
+                            "bang_chung_so": {"last_closed_bar": bar_id, "timeframe": tf_name, "late_min": round(late_min, 1)},
+                        })
+                        updated_bars[bar_key] = bar_id
+                        continue
+
                 er20_last = round(float(mtf_strat.kaufman_er(df["close"], period=20).iloc[-1]), 4)
                 candidates: list[dict[str, Any]] = []
                 for spec in scan_plan:
