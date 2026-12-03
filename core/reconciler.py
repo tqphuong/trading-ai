@@ -152,8 +152,11 @@ def reconcile_post_trade_three_way(
                 st = rec.get("trang_thai")
                 if not pid or not st:
                     continue
-                # Không bao giờ để bản ghi trùng lặp (`TRUNG`) xóa trạng thái thật (đặc biệt `KHONG_RO`)!
+                # Không bao giờ để bản ghi trùng lặp (`TRUNG`) hoặc trạng thái quản lý sau khớp (`DONG_LENH`, `BE_2R_OK`...)
+                # ghi đè trạng thái khớp gốc `DA_KHOP` hoặc `KHONG_RO`!
                 if st == "TRUNG":
+                    continue
+                if st in ("DONG_LENH", "BE_2R_OK", "TRAIL_OK", "PARTIAL_TP_1R", "EARLY_BE_12R", "MEAN_REVERT_EXIT", "TIME_STOP") and log_final_state.get(pid) == "DA_KHOP":
                     continue
                 if log_final_state.get(pid) == "KHONG_RO" and st != "DA_DOI_SOAT_OK":
                     continue

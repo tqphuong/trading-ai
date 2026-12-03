@@ -259,6 +259,30 @@ def test_reconciler_ignores_server_tp_sl_and_partial_close_deals_but_catches_rog
     assert not rep_bad.ok and "NO_TAG_104" in rep_bad.rogue_mt5_ids and stop_file.exists()
 
 
+def test_reconciler_preserves_da_khop_after_position_manager_events(tmp_path):
+    from core import reconciler
+    import time
+
+    log_path = tmp_path / "luong.jsonl"
+    stop_file = tmp_path / "STOP"
+    magic = 26112701
+    now_ts = int(time.time())
+    lines = [
+        json.dumps({"id": "080af062", "trang_thai": "DA_KHOP", "luc_utc": datetime.now(timezone.utc).isoformat()}),
+        json.dumps({"id": "080af062", "trang_thai": "PARTIAL_TP_1R", "luc_utc": datetime.now(timezone.utc).isoformat()}),
+        json.dumps({"id": "080af062", "trang_thai": "DONG_LENH", "luc_utc": datetime.now(timezone.utc).isoformat()}),
+    ]
+    log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    mt5 = execution_mt5.PaperMT5Adapter(balance=2000.0, is_demo=True)
+    mt5._deals = [
+        execution_mt5.DealInfo(101, "USDJPYm", 0.04, 161.423, magic, "ai-080af062", now_ts, 0.0, position_id=5549, entry=0),
+        execution_mt5.DealInfo(102, "USDJPYm", 0.04, 160.785, magic, "[sl 160.785]", now_ts, -15.87, position_id=5549, entry=1),
+    ]
+    rep = reconciler.reconcile_post_trade_three_way(log_path, mt5, magic, stop_file=stop_file)
+    assert rep.ok and not rep.rogue_mt5_ids and not stop_file.exists()
+
+
 def test_auto_journal_does_not_sum_previous_closed_deals_on_same_symbol(tmp_path):
     shutil.copytree(REPO_ROOT / "config", tmp_path / "config")
     nguong = json.loads((tmp_path / "config" / "nguong.json").read_text(encoding="utf-8-sig"))
