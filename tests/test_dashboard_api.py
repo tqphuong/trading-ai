@@ -138,14 +138,14 @@ def test_dashboard_stop_autonomy_hard_caps_and_csrf_guard(tmp_path):
             "risk_per_trade_usd": 20.0,
             "xau_risk_per_trade_usd": 40.0,
             "btc_risk_per_trade_usd": 40.0,
-            "usoil_risk_per_trade_usd": 30.0,
+            "usoil_risk_per_trade_usd": 40.0,
             "rui_ro_toi_da_moi_lenh_phan_tram": 0.8,
             "so_vi_the_toi_da": 2,
         })
         assert c_ok == 200 and r_ok["ok"]
         saved = json.loads((tmp_path / "config" / "nguong.json").read_text(encoding="utf-8"))
         assert saved["risk_per_trade_usd"] == 20.0
-        assert saved["risk_per_trade_usd_by_symbol"] == {"XAUUSD": 40.0, "BTCUSD": 40.0, "USOIL": 30.0}
+        assert saved["risk_per_trade_usd_by_symbol"] == {"XAUUSD": 40.0, "BTCUSD": 40.0, "USOIL": 40.0}
         assert saved["rui_ro_toi_da_moi_lenh_phan_tram"] == 0.8
         assert saved["so_vi_the_toi_da"] == 2
     finally:

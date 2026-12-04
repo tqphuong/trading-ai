@@ -11,7 +11,7 @@
   "risk_per_trade_usd_by_symbol": {
     "XAUUSD": 40.0,
     "BTCUSD": 40.0,
-    "USOIL": 30.0
+    "USOIL": 40.0
   },
   "virtual_bankroll_usd": 2000.0,
   "max_collateral_risk_pct": 8.0,

@@ -93,10 +93,10 @@ def test_capped_collateral_500_allows_fixed_20_usd_and_blocks_constitutional_vio
     assert budget == 20.0
     assert bankroll == 2000.0
 
-    # Phương án 2: XAUUSD/BTCUSD có trần riêng $40, USOIL $30 (<= 2% * $2,000 = $40 và <= 8% * $500 = $40)
+    # Phương án 2: XAUUSD/BTCUSD/USOIL có trần riêng $40 (<= 2% * $2,000 = $40 và <= 8% * $500 = $40)
     cfg_xau = {
         **cfg,
-        "risk_per_trade_usd_by_symbol": {"XAUUSD": 40.0, "BTCUSD": 40.0, "USOIL": 30.0},
+        "risk_per_trade_usd_by_symbol": {"XAUUSD": 40.0, "BTCUSD": 40.0, "USOIL": 40.0},
     }
     b_xau, _, err_xau = sizing.resolve_risk_budget(500.0, 500.0, cfg_xau, cro_risk_multiplier=1.0, symbol="XAUUSD")
     b_btc, _, err_btc = sizing.resolve_risk_budget(500.0, 500.0, cfg_xau, cro_risk_multiplier=1.0, symbol="BTCUSD")
@@ -104,7 +104,7 @@ def test_capped_collateral_500_allows_fixed_20_usd_and_blocks_constitutional_vio
     b_eur, _, err_eur = sizing.resolve_risk_budget(500.0, 500.0, cfg_xau, cro_risk_multiplier=1.0, symbol="EURUSD")
     assert err_xau is None and b_xau == 40.0
     assert err_btc is None and b_btc == 40.0
-    assert err_oil is None and b_oil == 30.0
+    assert err_oil is None and b_oil == 40.0
     assert err_eur is None and b_eur == 20.0
 
     # Vượt 2% Bankroll ($25 > 2% * $1,000 = $20) phải bị khóa Hiến pháp!
