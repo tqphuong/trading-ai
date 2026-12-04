@@ -126,6 +126,10 @@ def test_dashboard_stop_autonomy_hard_caps_and_csrf_guard(tmp_path):
         assert c_hi_usd == 400 and not r_usd["ok"]
         c_hi_xau, r_xau = _post(base + "/api/config", {"virtual_bankroll_usd": 2000.0, "xau_risk_per_trade_usd": 45.0})
         assert c_hi_xau == 400 and not r_xau["ok"]
+        c_hi_btc, r_btc = _post(base + "/api/config", {"virtual_bankroll_usd": 2000.0, "btc_risk_per_trade_usd": 45.0})
+        assert c_hi_btc == 400 and not r_btc["ok"]
+        c_hi_oil, r_oil = _post(base + "/api/config", {"virtual_bankroll_usd": 2000.0, "usoil_risk_per_trade_usd": 45.0})
+        assert c_hi_oil == 400 and not r_oil["ok"]
 
         # Giá trị hợp lệ trong trần cứng -> lưu thành công
         c_ok, r_ok = _post(base + "/api/config", {
@@ -133,13 +137,15 @@ def test_dashboard_stop_autonomy_hard_caps_and_csrf_guard(tmp_path):
             "virtual_bankroll_usd": 2000.0,
             "risk_per_trade_usd": 20.0,
             "xau_risk_per_trade_usd": 40.0,
+            "btc_risk_per_trade_usd": 40.0,
+            "usoil_risk_per_trade_usd": 30.0,
             "rui_ro_toi_da_moi_lenh_phan_tram": 0.8,
             "so_vi_the_toi_da": 2,
         })
         assert c_ok == 200 and r_ok["ok"]
         saved = json.loads((tmp_path / "config" / "nguong.json").read_text(encoding="utf-8"))
         assert saved["risk_per_trade_usd"] == 20.0
-        assert saved["risk_per_trade_usd_by_symbol"]["XAUUSD"] == 40.0
+        assert saved["risk_per_trade_usd_by_symbol"] == {"XAUUSD": 40.0, "BTCUSD": 40.0, "USOIL": 30.0}
         assert saved["rui_ro_toi_da_moi_lenh_phan_tram"] == 0.8
         assert saved["so_vi_the_toi_da"] == 2
     finally:

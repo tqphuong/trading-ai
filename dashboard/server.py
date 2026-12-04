@@ -851,14 +851,19 @@ def update_safe_risk_params(root: Path, payload: dict[str, Any]) -> dict[str, An
             if r_usd > bankroll_chk * 0.02 + 1e-9:
                 raise ValueError(f"Vi phạm Hiến pháp: risk_per_trade_usd (${r_usd:.2f}) > 2% Virtual Bankroll (${bankroll_chk:,.2f})")
             cfg["risk_per_trade_usd"] = r_usd
-        if "xau_risk_per_trade_usd" in payload:
-            x_usd = round(float(_bound_float("xau_risk_per_trade_usd", 5.0, 200.0)), 2)
-            bankroll_chk = float(cfg.get("virtual_bankroll_usd", 2000.0))
-            if x_usd > bankroll_chk * 0.02 + 1e-9:
-                raise ValueError(f"Vi phạm Hiến pháp: SL Vàng XAUUSD (${x_usd:.2f}) > 2% Virtual Bankroll (${bankroll_chk:,.2f})")
-            by_sym = dict(cfg.get("risk_per_trade_usd_by_symbol") or {})
-            by_sym["XAUUSD"] = x_usd
-            cfg["risk_per_trade_usd_by_symbol"] = by_sym
+        for payload_key, sym_key, sym_label in (
+            ("xau_risk_per_trade_usd", "XAUUSD", "Vàng XAUUSD"),
+            ("btc_risk_per_trade_usd", "BTCUSD", "Bitcoin BTCUSD"),
+            ("usoil_risk_per_trade_usd", "USOIL", "Dầu USOIL"),
+        ):
+            if payload_key in payload:
+                s_usd = round(float(_bound_float(payload_key, 5.0, 200.0)), 2)
+                bankroll_chk = float(cfg.get("virtual_bankroll_usd", 2000.0))
+                if s_usd > bankroll_chk * 0.02 + 1e-9:
+                    raise ValueError(f"Vi phạm Hiến pháp: SL {sym_label} (${s_usd:.2f}) > 2% Virtual Bankroll (${bankroll_chk:,.2f})")
+                by_sym = dict(cfg.get("risk_per_trade_usd_by_symbol") or {})
+                by_sym[sym_key] = s_usd
+                cfg["risk_per_trade_usd_by_symbol"] = by_sym
         if "max_collateral_risk_pct" in payload:
             cfg["max_collateral_risk_pct"] = _bound_float("max_collateral_risk_pct", 1.0, 15.0)
         if "min_free_margin_multiplier" in payload:

@@ -621,7 +621,7 @@
           <span class="card-title">Tham số Rủi ro &amp; Vốn Capped Collateral (Khóa trần Hiến pháp: SL ≤ 2% Bankroll, Lỗ ngày ≤ 2.0%)</span>
           <button class="btn-sm btn-cyan" onclick="saveRiskConfig()">Lưu vào nguong.json</button>
         </div>
-        <div class="form-grid" style="margin-bottom: 10px; grid-template-columns: repeat(6, minmax(0, 1fr));">
+        <div class="form-grid" style="margin-bottom: 10px; grid-template-columns: repeat(4, minmax(0, 1fr));">
           <div class="field">
             <label>Chế độ tính SL (Risk Mode)</label>
             <select id="inpRiskMode" style="width:100%;padding:7px 9px;border-radius:7px;border:1px solid var(--border-strong);background:#090e1a;color:var(--text);font-family:var(--mono);font-size:12.5px;">
@@ -636,6 +636,14 @@
           <div class="field">
             <label>SL riêng Vàng XAU ($)</label>
             <input id="inpXauFixedUsd" type="number" step="1" min="5" max="200" />
+          </div>
+          <div class="field">
+            <label>SL riêng BTC ($)</label>
+            <input id="inpBtcFixedUsd" type="number" step="1" min="5" max="200" />
+          </div>
+          <div class="field">
+            <label>SL riêng Dầu OIL ($)</label>
+            <input id="inpUsoilFixedUsd" type="number" step="1" min="5" max="200" />
           </div>
           <div class="field">
             <label>Tổng vốn thực / Bankroll ($)</label>
@@ -805,7 +813,7 @@
     let mql5SubTab = 'account';
     let mql5ChartMode = 'growth';
 
-    ['inpRiskMode','inpFixedUsd','inpXauFixedUsd','inpBankroll','inpMaxCollPct','inpMarginMult','inpRisk','inpDailyLoss','inpMaxPos','inpMaxOrders','inpTimeout'].forEach(id => {
+    ['inpRiskMode','inpFixedUsd','inpXauFixedUsd','inpBtcFixedUsd','inpUsoilFixedUsd','inpBankroll','inpMaxCollPct','inpMarginMult','inpRisk','inpDailyLoss','inpMaxPos','inpMaxOrders','inpTimeout'].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         el.addEventListener('input', () => { configDirty = true; });
@@ -942,6 +950,8 @@
         risk_mode: document.getElementById('inpRiskMode').value,
         risk_per_trade_usd: Number(document.getElementById('inpFixedUsd').value),
         xau_risk_per_trade_usd: Number(document.getElementById('inpXauFixedUsd').value),
+        btc_risk_per_trade_usd: Number(document.getElementById('inpBtcFixedUsd').value),
+        usoil_risk_per_trade_usd: Number(document.getElementById('inpUsoilFixedUsd').value),
         virtual_bankroll_usd: Number(document.getElementById('inpBankroll').value),
         max_collateral_risk_pct: Number(document.getElementById('inpMaxCollPct').value),
         min_free_margin_multiplier: Number(document.getElementById('inpMarginMult').value),
@@ -1370,9 +1380,11 @@
       const flEl = document.getElementById('kpiFloat');
       flEl.textContent = (fl >= 0 ? '+' : '') + fmtUsd(fl);
       flEl.className = 'mono ' + (fl > 0 ? 'pos' : fl < 0 ? 'neg' : '');
+      const bySymRisk = s.risk.risk_per_trade_usd_by_symbol || {};
+      const baseFixed = Number(s.risk.risk_per_trade_usd || 20);
       document.getElementById('kpiBankroll').textContent =
         s.risk.risk_mode === 'fixed_usd'
-          ? `Fixed $${Number(s.risk.risk_per_trade_usd || 20).toFixed(0)} (XAU $${Number((s.risk.risk_per_trade_usd_by_symbol || {}).XAUUSD || s.risk.risk_per_trade_usd || 20).toFixed(0)}) / Bankroll ${fmtUsd(s.risk.virtual_bankroll_usd || 0)}`
+          ? `Fixed $${baseFixed.toFixed(0)} (XAU $${Number(bySymRisk.XAUUSD ?? baseFixed).toFixed(0)} · BTC $${Number(bySymRisk.BTCUSD ?? baseFixed).toFixed(0)} · OIL $${Number(bySymRisk.USOIL ?? baseFixed).toFixed(0)}) / Bankroll ${fmtUsd(s.risk.virtual_bankroll_usd || 0)}`
           : `Pct Equity (${s.risk.max_risk_per_trade_pct}%)`;
       document.getElementById('kpiServer').textContent = s.account.server || (s.account.error || 'Chưa nối MT5');
       document.getElementById('kpiLogin').textContent = s.account.login ? `ID: ${s.account.login}` : 'Offline';
@@ -1428,6 +1440,8 @@
         document.getElementById('inpRiskMode').value = s.risk.risk_mode || 'pct_equity';
         document.getElementById('inpFixedUsd').value = s.risk.risk_per_trade_usd ?? 20;
         document.getElementById('inpXauFixedUsd').value = (s.risk.risk_per_trade_usd_by_symbol || {}).XAUUSD ?? s.risk.risk_per_trade_usd ?? 40;
+        document.getElementById('inpBtcFixedUsd').value = (s.risk.risk_per_trade_usd_by_symbol || {}).BTCUSD ?? s.risk.risk_per_trade_usd ?? 40;
+        document.getElementById('inpUsoilFixedUsd').value = (s.risk.risk_per_trade_usd_by_symbol || {}).USOIL ?? s.risk.risk_per_trade_usd ?? 30;
         document.getElementById('inpBankroll').value = s.risk.virtual_bankroll_usd ?? 2000;
         document.getElementById('inpMaxCollPct').value = s.risk.max_collateral_risk_pct ?? 8.0;
         document.getElementById('inpMarginMult').value = s.risk.min_free_margin_multiplier ?? 2.0;
